@@ -11,12 +11,15 @@
  * thread in the park.
  *
  * The list is every one of those found in a slot, once, in the Pad's
- * order (Piplup first), the partners left out. Characters (the models', another numbering)
- * have internal names, a table of char* (0x8044DA48), that name the icons;
- * a Pokémon's icon is the character's of its name, or failing that the one
- * whose name starts the most like it (Onond for ONONDO, PururillF for
- * PURURILL). Icons and English names are read from the disc
- * (hle_pad_art.c). */
+ * order (Piplup first), the partners left out. A Pokémon's icon is named
+ * as its label is, in lower case after the first letter (IcPururill.tpl
+ * for NAME_PURURILL: every one of the 194 on the USA disc). Failing that,
+ * it's the icon of a character (the models', another numbering, with
+ * internal names in a table of char* at 0x8044DA48) whose name starts the
+ * most like it. By characters alone, Frillish, Basculin, Burmy, Fraxure
+ * and Garbodor had none: their characters are PururillF and PururillM,
+ * BassraoB and BassraoR, Minomucchi000, Onond and Dustdus. Icons and
+ * English names are read from the disc (hle_pad_art.c). */
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
@@ -60,6 +63,9 @@ static void read_name(uint32_t at, char* out, int size) {
 static int icon_of(const char* pokemon, char* out, int size) {
     char name[24];
     int c, best = 4; /* letters alike, at least */
+    snprintf(out, (size_t)size, "%s", pokemon);
+    for (c = 1; out[c]; c++) out[c] = (char)tolower((unsigned char)out[c]);
+    if (hle_friend_has_icon(out)) return 1;
     out[0] = 0;
     for (c = 0; c < CHARACTERS; c++) {
         int n;
