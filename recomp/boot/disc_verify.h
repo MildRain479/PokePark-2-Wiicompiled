@@ -30,6 +30,11 @@ typedef enum {
     DISC_NKIT            /* an NKit ISO, its data moved about */
 } disc_result;
 
+/* What's wrong is said in the system's language (tr.h's
+ * g_system_language), and in the disc's own as well where that's another
+ * one, as with a Japanese disc. DISC_MSG bytes hold the longest. */
+#define DISC_MSG 1536
+
 /* Reads len bytes of the image file at offset: 1 if they were all read. */
 typedef int (*disc_read_fn)(void* user, uint64_t offset, void* out, size_t len);
 

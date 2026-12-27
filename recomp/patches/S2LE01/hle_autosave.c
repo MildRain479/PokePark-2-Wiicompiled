@@ -13,14 +13,15 @@
  * hle_friends.c reads them); an area entered is the save data's area and
  * zone (+0x14A6, +0x14A7 of the game data's +0x48, where a loaded game
  * starts) changing. Both are watched from the minimap's drawing
- * (hle_minimap.c), so in the park; after a gap in that (a load, a menu,
- * a minigame) what's there is taken as it is. The save waits until no
+ * (hle_minimap.c), so in the park. Entering an area goes through a load
+ * and a friend is mostly made in a scene with the HUD put away, so the
+ * change is often seen only after a gap in those draws; it still counts.
+ * What's there is taken as it is only for the first look, another slot,
+ * or fewer friends than before (another game loaded). The save waits until no
  * event script (a story scene, a talk, a favour) has run for half a
  * second: the script interface's (0x804B04F0) +0x248, which the
  * EventManager (fn_8004E2A0) checks before it starts one, is nonzero
  * while one runs. */
-#include <time.h>
-
 #include "hle.h"
 
 #define DATA 0x48u
@@ -44,7 +45,6 @@ static int sQuiet;  /* minimap draws since a script last ran */
 static int sPrimed;
 static uint32_t sArea, sSlot;
 static int sFriends;
-static time_t sLast;
 
 void hle_set_autosave(int on) {
     sOn = on;
@@ -79,7 +79,6 @@ void hle_autosave_update(ppc_t* c) {
     ppc_t save = *c;
     uint32_t gm, data, area, slot;
     int n;
-    time_t now = time(NULL);
     c->r[1] -= 0x200;
     gm = call(c, f_80074C60, 0, 0);
     data = LD32(gm + DATA);
@@ -87,7 +86,7 @@ void hle_autosave_update(ppc_t* c) {
     area = LD16(data + AREA);
     slot = LD32(gm + SLOT);
     n = friends(data);
-    if (!sPrimed || slot != sSlot || now - sLast > 2) {
+    if (!sPrimed || slot != sSlot || n < sFriends) {
         sPrimed = 1; /* as it is */
     } else {
         if (area != sArea) {
@@ -102,7 +101,6 @@ void hle_autosave_update(ppc_t* c) {
     sArea = area;
     sSlot = slot;
     sFriends = n;
-    sLast = now;
     if (script_running()) sQuiet = 0;
     else if (sQuiet < QUIET_FRAMES) sQuiet++;
     if (sOurs) {

@@ -96,13 +96,25 @@ int hle_dance_swing(uint32_t held, uint32_t report);
 /* How far the pointer goes across, past the screen's edges: Rotom's game
  * turns to look around while it points past them (from about 1.4; the
  * cursor stays at the edge). Much past 1.6 the game loses the pointer
- * (1.8 hid it and stopped the turning). */
+ * (1.8 hid it and stopped the turning). A game can have its own limits
+ * (minigames.h). */
+#ifndef POINTER_X_LIMIT
 #define POINTER_X_LIMIT 1.6f
+#endif
+#ifndef POINTER_Y_LIMIT
+#define POINTER_Y_LIMIT 1.0f
+#endif
+/* Gyro aiming: how much further it is followed past those limits (30
+ * degrees), so that turning too far and back leaves the middle where it
+ * was; past that the middle comes along. */
+#define POINTER_GYRO_OVER 1.5f
 
 static int flip(const char* env, const char* what) {
     const char* e = getenv(env);
     return e && strstr(e, what) != NULL;
 }
+
+static float clamp_to(float v, float most) { return v > most ? most : v < -most ? -most : v; }
 
 static float clamp1(float v) { return v > 1 ? 1 : v < -1 ? -1 : v; }
 
@@ -197,19 +209,22 @@ static float look_place(float v) {
 
 /* With place set, the stick puts the pointer where it points instead of
  * moving it (the photo mode's look around, hle_wpad.c). */
-static void pointer_dots(float rx, float ry, int16_t dots[4][2], int place) {
+static void pointer_dots(uint32_t report, float rx, float ry, int16_t dots[4][2], int place) {
     static float px, py;
-    float dx = 0, dy = 0, yUp;
+    float dx = 0, dy = 0, yUp, x, y;
     int mx, my;
     if (g_host_pointer_read) g_host_pointer_read(&dx, &dy);
     {
         /* Gyro aiming: the controller turned moves it too. */
         float gyaw, gpitch;
         if (g_host_gyro_read && g_host_gyro_read(&gyaw, &gpitch)) {
-            px += gyaw * POINTER_PER_RADIAN;
-            py += gpitch * POINTER_PER_RADIAN;
+            px = clamp_to(px + gyaw * POINTER_PER_RADIAN, POINTER_X_LIMIT + POINTER_GYRO_OVER);
+            py = clamp_to(py + gpitch * POINTER_PER_RADIAN, POINTER_Y_LIMIT + POINTER_GYRO_OVER);
         }
     }
+    /* The stick and the mouse move it from where it is seen. */
+    if (place || rx != 0 || dx != 0) px = clamp_to(px, POINTER_X_LIMIT);
+    if (place || ry != 0 || dy != 0) py = clamp_to(py, POINTER_Y_LIMIT);
     if (place) {
         px = look_place(rx);
         py = look_place(ry);
@@ -219,13 +234,32 @@ static void pointer_dots(float rx, float ry, int16_t dots[4][2], int place) {
     }
     px += dx * POINTER_PER_PIXEL;
     py += -dy * POINTER_PER_PIXEL;
-    px = px > POINTER_X_LIMIT ? POINTER_X_LIMIT : px < -POINTER_X_LIMIT ? -POINTER_X_LIMIT : px;
-    py = py > 1 ? 1 : py < -1 ? -1 : py;
-    yUp = flip("RECOMP_POINTER_FLIP", "y") ? -py : py;
+    if (rx != 0 || dx != 0) px = clamp_to(px, POINTER_X_LIMIT);
+    if (ry != 0 || dy != 0) py = clamp_to(py, POINTER_Y_LIMIT);
+    x = clamp_to(px, POINTER_X_LIMIT);
+    y = clamp_to(py, POINTER_Y_LIMIT);
+    {
+        /* RECOMP_POINTER_SWEEP=<x>,<y>,<x2>,<y2>,<seconds>: the pointer from
+         * one place to the other and back in that many seconds, for
+         * unattended runs. */
+        static int on = -1;
+        static float ax, ay, bx, by, sp;
+        if (on < 0) {
+            const char* e = getenv("RECOMP_POINTER_SWEEP");
+            on = e && sscanf(e, "%f,%f,%f,%f,%f", &ax, &ay, &bx, &by, &sp) == 5 && sp > 0;
+        }
+        if (on) {
+            float t = fmodf(report / (200.0f * sp), 1.0f);
+            t = t < 0.5f ? 2 * t : 2 - 2 * t;
+            x = ax + (bx - ax) * t;
+            y = ay + (by - ay) * t;
+        }
+    }
+    yUp = flip("RECOMP_POINTER_FLIP", "y") ? -y : y;
     /* Measured against KPAD's pointer (pos, -1 to 1, y down): x moves 1/225
      * of the view per pixel; y 1/182, and with the sensor bar below the
      * screen (SYSCONF) the middle is 102 pixels lower. */
-    mx = (int)(512 - px * 225);
+    mx = (int)(512 - x * 225);
     my = (int)(486 + yUp * 226);
     dots[0][0] = (int16_t)(mx - DOT_SPREAD);
     dots[0][1] = (int16_t)my;
@@ -246,7 +280,7 @@ int hle_motion(uint32_t held, uint32_t report, int16_t acc[3], int16_t dots[4][2
         /* Outside minigames: the pointer alone, where the game asks for it. */
         if (!hle_pointer_wanted(held)) return 0;
         hle_right_stick(report, &rx, &ry);
-        pointer_dots(rx, ry, dots, hle_photo_stick_look());
+        pointer_dots(report, rx, ry, dots, hle_photo_stick_look());
         acc[0] = acc[1] = 0;
         acc[2] = G;
         return 2;
@@ -359,6 +393,6 @@ int hle_motion(uint32_t held, uint32_t report, int16_t acc[3], int16_t dots[4][2
 
     if (!(use & USE_POINTER)) return 1;
     hle_right_stick(report, &rx, &ry);
-    pointer_dots(rx, ry, dots, 0);
+    pointer_dots(report, rx, ry, dots, 0);
     return 3;
 }

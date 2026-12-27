@@ -161,10 +161,17 @@ void F_KineticEnergyControl_virt0x4_0xC(ppc_t* c) {
 #define WRITER_STATE 0x0C
 #define WRITING 1
 
+static uint64_t sWriterAt; /* when the writer last stepped, on the time base */
+
+/* Whether a message is up: its writer steps each frame it's shown, writing
+ * or waiting to be read on (hle_touch_mode). */
+int hle_message_up(void) { return sWriterAt && ppc_timebase() - sWriterAt < PPC_TB_HZ / 10; }
+
 /* int fn_80148520(MenuMessagePuncherImpl*): the writer's step. */
 void F_fn_80148520(ppc_t* c) {
     uint32_t writer = c->r[3];
     int steps = sTextSpeed > 0 ? sTextSpeed : 4000; /* a page at once: until it stops */
+    sWriterAt = ppc_timebase();
     F_fn_80148520_orig(c);
     while (--steps > 0 && c->r[3] == WRITING && LD32(writer + WRITER_STATE) == WRITING) {
         c->r[3] = writer;

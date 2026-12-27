@@ -13,6 +13,18 @@ extern int g_tr_language;
 /* The phrase in that language, or english itself if it has none. */
 const char* tr(const char* english);
 
+/* The phrase in language (LANGUAGE_*). */
+const char* tr_in(int language, const char* english);
+
+/* The system's language, for setting up, before there's a game with one of
+ * its own: -1 until import_win32.c or window_android.c asks it (then what
+ * disc_verify.c says is English alone, as a launcher gets it). */
+extern int g_system_language;
+
+/* LANGUAGE_* of a language's two-letter code ("fr", "fr-CA"): English for
+ * those the port isn't in. */
+int tr_language_of(const char* code);
+
 /* The next character of UTF-8 text at *s, moving *s past it; 0 at its end.
  * A byte that doesn't start a UTF-8 character is read as Latin-1. */
 uint32_t tr_next(const char** s);

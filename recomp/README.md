@@ -317,6 +317,21 @@ Diagnostics:
 - `RECOMP_GX_LOG=1` logs every presented frame with draw counts.
 - `RECOMP_GX_DEBUG_FRAME=<n>` prints each draw of frame n: viewport, TEV
   stages and the first vertices.
+- Started by a double click, the Windows game writes all this to `log.txt`
+  beside the program (the last start's is kept as `log_previous.txt`), and
+  names that file when it has to close on an error. A graphics error also
+  sets the other renderer for the next start (`gpu_fatal`).
+- `RECOMP_GYRO_FIX=0` (Android) leaves the gyroscope's readings as they come, and
+  `1` takes the AYN Thor's driver's corrections back on any handheld
+  (`boot/gyro_sh5001.h`); otherwise that is for the Thor alone.
+- `RECOMP_POINTER_SWEEP=<x>,<y>,<x2>,<y2>,<seconds>` moves the pointer from one
+  place to the other and back in that many seconds (the screen is -1 to 1).
+- `RECOMP_SYSTEM_LANGUAGE=<code>` (`ja`, `fr`, `de`, `it`, `es`, `en`) sets
+  the language of setting up from a disc image, over the system's.
+- `RECOMP_VK_FAIL=<n>` acts as if the GPU were lost at frame n, to test
+  that.
+- `RECOMP_GL_PRESENT=swapbuffers` or `dxgi` presents OpenGL's picture that
+  way; otherwise it's DXGI, and SwapBuffers on Intel's driver.
 - `RECOMP_GX_DUMP=<dir>` writes every 30th presented frame as a BMP;
   `RECOMP_GX_DUMP_EVERY=<n>` changes the interval.
 - `RECOMP_GX_HIDDEN=1` keeps the window hidden.

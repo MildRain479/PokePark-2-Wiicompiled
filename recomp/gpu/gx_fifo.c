@@ -1357,6 +1357,10 @@ typedef struct ListEntry {
 #define LIST_UNCACHED 1000000
 #define LIST_SAME_WRITTEN 8
 static ListEntry sLists[LIST_SETS * LIST_WAYS];
+/* Each entry's key (list_begin's; 0 for one unused), a set's together: a
+ * thousand lists a frame are looked up, and going through the entries
+ * themselves missed the CPU's cache for each. */
+static uint64_t sListKeys[LIST_SETS * LIST_WAYS];
 /* By list and shape: the entry decoded or checked last, whose vertices
  * another call of the list with its arrays elsewhere may share. */
 #define LIST_SHAPES 16384
@@ -1590,14 +1594,16 @@ static int list_share(ListEntry* e, const ListEntry* d, uint64_t hash) {
 static void list_begin(uint32_t addr, uint32_t size) {
     uint64_t shape, state, key, hash = 0;
     ListEntry *set, *e = NULL, *d;
+    uint64_t* keys;
     int i, count;
     sList = NULL;
     if (!sArena || (long)sFrame == sDebugFrame) return;
     state = list_state(&shape);
     key = mix64(state ^ ((uint64_t)addr << 32) ^ size);
     set = &sLists[(key % LIST_SETS) * LIST_WAYS];
+    keys = &sListKeys[(key % LIST_SETS) * LIST_WAYS];
     for (i = 0; i < LIST_WAYS && !e; i++) {
-        if (set[i].size == size && set[i].addr == addr && set[i].state == state) e = &set[i];
+        if (keys[i] == key && set[i].size == size && set[i].addr == addr && set[i].state == state) e = &set[i];
     }
     if (e) {
         e->used = sFrame;
@@ -1639,6 +1645,7 @@ static void list_begin(uint32_t addr, uint32_t size) {
         d = *shape_slot(addr, size, shape);
         if (d == e) d = NULL;
         if (e->size) list_drop_vertices(e);
+        keys[e - set] = key;
         e->addr = addr;
         e->size = size;
         e->state = state;
@@ -1767,6 +1774,7 @@ static void list_frame_end(void) {
         if (e->size && e->used + 600 < sFrame) {
             list_drop_vertices(e);
             e->size = 0;
+            sListKeys[e - sLists] = 0;
         }
     }
     sTransLeft = 0;

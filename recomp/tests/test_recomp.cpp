@@ -14,6 +14,11 @@
 
 #include "recomp_funcs.h"
 #include "../boot/disc_verify.h"
+#include "../boot/gyro_sh5001.h"
+#include "../runtime/host_settings.h"
+extern "C" {
+#include "../runtime/tr.h"
+}
 extern "C" {
 #include "host_sdcard.h"
 }
@@ -131,7 +136,7 @@ extern "C" unsigned g_strlen_calls;
 
 // The disc checks, for the game built (disc_verify.h's hashes).
 static void test_disc() {
-    char msg[512], sha1[41];
+    char msg[DISC_MSG], sha1[41];
     const char* good = "Format: RVZ\nLossless: true\n\nTitle: " GAME_NAME "\nGame ID: " GAME_ID "\nDisc 1, Revision 0\n\n"
                        "Partition 0\n\tGame ID: RELSAB (0001000000555045)\n\tDisc 1, Revision 3\n";
     const char* verified = "Redump: " GAME_NAME " (USA) \xe2\x9c\x85\nCRC32 : " DISC_REDUMP_CRC32 " \xe2\x9c\x85\n"
@@ -147,8 +152,30 @@ static void test_disc() {
     check(disc_check_id("R8AE01", 0, msg, sizeof(msg)) == DISC_WRONG_GAME,
           "disc", "the other PokePark");
     check(disc_check_id(europe.c_str(), 0, msg, sizeof(msg)) == DISC_WRONG_REGION, "disc", "Europe");
+    check(strstr(msg, "choose that one first. This disc can then add its languages") != NULL, "disc", "Europe: %s", msg);
     check(disc_check_id(japan.c_str(), 0, msg, sizeof(msg)) == DISC_WRONG_REGION, "disc", "Japan");
+    check(strstr(msg, "choose that one first. This disc can then add its languages") != NULL, "disc", "Japan: %s", msg);
     check(disc_check_id(GAME_ID, 1, msg, sizeof(msg)) == DISC_WRONG_REVISION, "disc", "revision 1");
+    /* What it says, by the system's language and the disc's. */
+    check(tr_language_of("fr-CA") == LANGUAGE_FR && tr_language_of("ja") == LANGUAGE_JP && tr_language_of("ko") == 0 &&
+          tr_language_of("") == 0 && tr_language_of(NULL) == 0, "disc", "language codes");
+    {
+        static const char* const kFirst[] = {"That's the European", "\xe3\x81\x93\xe3\x82\x8c\xe3\x81\xaf", "C'est la version",
+                                             "Das ist die", "Questa \xc3\xa8 la", "Esta es la"};
+        int l;
+        for (l = 0; l < LANGUAGES; l++) {
+            g_system_language = l;
+            disc_check_id(europe.c_str(), 0, msg, sizeof(msg));
+            check(!strncmp(msg, kFirst[l], strlen(kFirst[l])) && strstr(msg, GAME_ID) && !strstr(msg, "\n\n"), "disc",
+                  "Europe's in language %d: %s", l, msg);
+            disc_check_id(japan.c_str(), 0, msg, sizeof(msg));
+            check((strstr(msg, "\n\n\xe3\x81\x93\xe3\x82\x8c\xe3\x81\xaf") != NULL) == (l != LANGUAGE_JP) &&
+                  strlen(msg) + 1 < sizeof(msg), "disc", "Japan's in language %d: %s", l, msg);
+            disc_check_id("RMCP01", 0, msg, sizeof(msg));
+            check(strstr(msg, "RMCP01") && strstr(msg, GAME_FULL_NAME), "disc", "another game's in language %d: %s", l, msg);
+        }
+        g_system_language = -1;
+    }
     check(disc_is_original(verified), "disc", "the original's hashes");
     check(disc_is_original(sameSha.c_str()) == 0, "disc", "another CRC");
     check(disc_is_original(other) == 0, "disc", "other hashes");
@@ -506,6 +533,61 @@ static void test_wii_save() {
     printf("Wii save: a data.bin read and put in place, exported as a zip and read back\n");
 }
 
+// The AYN Thor's gyroscope as its driver gives it (gyro_sh5001.h), swung to
+// and fro with rests between, ending as it began.
+static void test_gyro() {
+    const double rest[3] = {70.3, -3.6, 10.2};
+    double taken[3] = {60, 4, 12.5}, seen[3][30], given[3] = {0}, put[3] = {0}, turned[3] = {0};
+    int n = 0;
+    const double dt = 0.005;
+    sh5001_start();
+    for (int k = 0; k < 16000; k++) {
+        double t = k * dt, in = fmod(t, 2.0), raw[3];
+        float v[3];
+        bool fast = false;
+        for (int i = 0; i < 3; i++) {
+            // There in half a second, back slower, then about still.
+            double way = (i == 0 ? 25 : 12) * (int(t / 2) % 3 == i ? -1 : 1), rate = 8 * sin(t * (5 + i)) / 16;
+            if (in < 0.5) rate += way * 4 * sin(in / 0.5 * 3.14159265);
+            else if (in < 1.5) rate -= way * 2 * sin((in - 0.5) * 3.14159265);
+            turned[i] += rate * dt;
+            raw[i] = floor(rate / (2000.0 / 32768) + rest[i] + 0.5);
+            if (fabs(raw[i]) > 200) fast = true;
+            seen[i][n] = raw[i];
+        }
+        if (fast) n = 0;
+        else if (++n == 30) {
+            double mean[3], vary = 0;
+            for (int i = 0; i < 3; i++) {
+                mean[i] = 0;
+                for (double s : seen[i]) mean[i] += s / 30;
+                vary = std::max(vary, *std::max_element(seen[i], seen[i] + 30) - *std::min_element(seen[i], seen[i] + 30));
+            }
+            for (int i = 0; i < 3 && vary < 90; i++) taken[i] = floor(mean[i] * 8 + 0.5) / 8;
+            n = 0;
+        }
+        for (int i = 0; i < 3; i++) {
+            v[i] = (float)((raw[i] - (fast ? 0 : taken[i])) * GYRO_STEP);
+            given[i] += v[i] * dt * 180 / 3.14159265;
+        }
+        sh5001_fix(v);
+        for (int i = 0; i < 3; i++) put[i] += v[i] * dt * 180 / 3.14159265;
+    }
+    check(fabs(given[0] - turned[0]) > 30, "gyro", "the driver's readings end only %.1f degrees off", given[0] - turned[0]);
+    for (int i = 0; i < 3; i++)
+        check(fabs(put[i] - turned[i]) < 8, "gyro", "axis %d ends %.1f degrees off", i, put[i] - turned[i]);
+    printf("gyro: 80 s of turns end %.1f degrees off, %.1f put right\n", given[0] - turned[0], put[0] - turned[0]);
+    // Another driver's readings are left alone.
+    int changed = 0;
+    sh5001_start();
+    for (int k = 0; k < 2000; k++) {
+        float a = (float)(sin(k * 0.013) * 1.3), v[3] = {a, a * 0.7f, -a};
+        sh5001_fix(v);
+        if (k > 1000 && v[0] != a) changed++;
+    }
+    check(!changed, "gyro", "another driver's readings changed (%d)", changed);
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s <main.dol>\n", argv[0]);
@@ -528,6 +610,7 @@ int main(int argc, char** argv) {
     test_hook();
     test_sd();
     test_wii_save();
+    test_gyro();
 
     printf("%d checks, %d failures\n", gChecks, gFailures);
     return gFailures ? 1 : 0;

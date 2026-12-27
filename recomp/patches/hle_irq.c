@@ -111,6 +111,37 @@ double hle_vi_hz(void) {
     return hz;
 }
 
+/* How long after the game's update clock ticks the retrace comes, in ms; -1
+ * leaves it as it fell when the game started. The game draws after a tick
+ * into a screen buffer a retrace frees, so a retrace soon after the tick
+ * leaves a frame that runs over 16.7 ms a few more to finish in. Just
+ * before the next tick, it made frames of 15 ms miss a refresh now and then
+ * (on a Thor with its fastest core held to 1.84 GHz). RECOMP_RETRACE_PHASE
+ * sets another. */
+#ifdef __ANDROID__
+#define RETRACE_PHASE 5
+#else
+#define RETRACE_PHASE -1
+#endif
+static void align_retrace(void) {
+    static int read;
+    static double ms = RETRACE_PHASE;
+    uint64_t due, off;
+    int64_t by, most = (int64_t)(sRetracePeriod / 64);
+    if (!read) {
+        const char* e = getenv("RECOMP_RETRACE_PHASE");
+        read = 1;
+        if (e) ms = atof(e);
+    }
+    if (ms < 0 || (due = hle_update_clock_due()) == 0) return;
+    /* A little each time, so nothing that counts retraces sees a jump. */
+    off = (due + 1000 * sRetracePeriod + (uint64_t)(ms * (PPC_TB_HZ / 1000.0)) - sNextRetrace) % sRetracePeriod;
+    by = off > sRetracePeriod / 2 ? (int64_t)off - (int64_t)sRetracePeriod : (int64_t)off;
+    if (by > most) by = most;
+    if (by < -most) by = -most;
+    sNextRetrace += by;
+}
+
 static int retrace_due(void) {
     if (!interrupt_handler(INTERRUPT_PI_VI)) return 0;
     if (!sRetracePeriod) sRetracePeriod = (uint64_t)(PPC_TB_HZ / hle_vi_hz() + 0.5);
@@ -219,6 +250,7 @@ void hle_deliver(ppc_t* c) {
                 hle_interrupt(c, kDecrementerHandler, EXC_DECREMENTER, LD32(0x800000D4));
             } else if (which == MAX_TIMERS + 1) {
                 sNextRetrace += sRetracePeriod;
+                align_retrace();
                 g_retrace_count++;
                 if (g_gx_flush) g_gx_flush();
                 ST16(VI_DI0, LD16(VI_DI0) | 0x8000);

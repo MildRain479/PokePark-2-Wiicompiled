@@ -1,6 +1,7 @@
 /* The disc checks (disc_verify.h). The reasons given and reading dtk's
  * output follow SparkPark (Dvrkie13/SparkPark, CC0). */
 #include "disc_verify.h"
+#include "../runtime/tr.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -36,30 +37,63 @@ static const char* region_name(char c) {
     }
 }
 
-disc_result disc_check_id(const char* id, int revision, char* msg, size_t n) {
-    if (memcmp(id, GAME_ID, 3) != 0 || memcmp(id + 4, GAME_ID + 4, 2) != 0) {
-        snprintf(msg, n, "That disc image is another game (%.6s), not " GAME_FULL_NAME " (USA, " GAME_ID ").", id);
-        return DISC_WRONG_GAME;
+/* LANGUAGE_* of the only language a disc for that region has, or -1: a
+ * European one (P) has several, and the system's says which to use. */
+static int disc_language(char region) {
+    switch (region) {
+    case 'J': return tr_language_of("ja");
+    case 'F': return tr_language_of("fr");
+    case 'D': return tr_language_of("de");
+    case 'I': return tr_language_of("it");
+    case 'S': return tr_language_of("es");
+    default: return -1;
     }
-    if (id[3] != GAME_ID[3]) {
-        snprintf(msg, n, "That's %s of " GAME_NAME " (%.6s). This needs the USA release, " GAME_ID ".",
-                 region_name(id[3]), id);
-        return DISC_WRONG_REGION;
-    }
-    if (revision != 0) {
-        snprintf(msg, n, "That's revision %d of " GAME_NAME " (USA). This needs the first release, revision 0.",
+}
+
+/* What disc_check_id says, in one language. */
+static void say_id(int lang, disc_result r, const char* id, int revision, char* msg, size_t n) {
+    int len;
+    if (r == DISC_WRONG_GAME) {
+        snprintf(msg, n, tr_in(lang, "That disc image is another game (%.6s), not " GAME_FULL_NAME " (USA, " GAME_ID ")."),
+                 id);
+    } else if (r == DISC_WRONG_REGION) {
+        len = snprintf(msg, n, tr_in(lang, "That's %s of " GAME_NAME " (%.6s). The game runs from the USA release, " GAME_ID
+                                           ": choose that one first."), tr_in(lang, region_name(id[3])), id);
+        /* What langpack.c takes. */
+        if ((id[3] == 'P' || id[3] == 'J') && len > 0 && (size_t)len < n)
+            snprintf(msg + len, n - (size_t)len, "%s",
+                     tr_in(lang, " This disc can then add its languages, with Language pack in Options."));
+    } else {
+        snprintf(msg, n, tr_in(lang, "That's revision %d of " GAME_NAME " (USA). This needs the first release, revision 0."),
                  revision);
-        return DISC_WRONG_REVISION;
     }
-    return DISC_OK;
+}
+
+disc_result disc_check_id(const char* id, int revision, char* msg, size_t n) {
+    disc_result r = memcmp(id, GAME_ID, 3) != 0 || memcmp(id + 4, GAME_ID + 4, 2) != 0 ? DISC_WRONG_GAME
+                    : id[3] != GAME_ID[3] ? DISC_WRONG_REGION
+                    : revision != 0 ? DISC_WRONG_REVISION
+                                    : DISC_OK;
+    int own = disc_language(id[3]);
+    size_t len;
+    if (r == DISC_OK) return r;
+    say_id(g_system_language, r, id, revision, msg, n);
+    /* In the disc's own language too, if that's another. */
+    if (g_system_language < 0 || own < 0 || own == g_system_language) return r;
+    len = strlen(msg);
+    if (len + 3 < n) {
+        strcpy(msg + len, "\n\n");
+        say_id(own, r, id, revision, msg + len + 2, n - len - 2);
+    }
+    return r;
 }
 
 disc_result disc_check_info(const char* info, char* msg, size_t n) {
     const char* id = after(info, "Game ID:");
     const char* rev = after(info, "Revision");
     if (!id || strlen(id) < 6) {
-        snprintf(msg, n, "That file couldn't be read as a disc image. Choose a disc image of " GAME_NAME " (USA): an "
-                         "ISO, RVZ, WBFS or the like.");
+        snprintf(msg, n, "%s", tr_in(g_system_language, "That file couldn't be read as a disc image. Choose a disc image of "
+                                                        GAME_NAME " (USA): an ISO, RVZ, WBFS or the like."));
         return DISC_UNREADABLE;
     }
     return disc_check_id(id, rev ? atoi(rev) : -1, msg, n);
@@ -69,8 +103,8 @@ disc_result disc_check_dol(const uint8_t* dol, size_t len, char* msg, size_t n) 
     char sha1[41];
     disc_sha1(dol, len, sha1);
     if (!strcmp(sha1, DISC_MAIN_DOL_SHA1)) return DISC_OK;
-    snprintf(msg, n, "That disc image's game code isn't the original's: it has been patched or modded, and this can't "
-                     "run it. Use an unmodified copy of your disc.");
+    snprintf(msg, n, "%s", tr_in(g_system_language, "That disc image's game code isn't the original's: it has been patched "
+                                                    "or modded, and this can't run it. Use an unmodified copy of your disc."));
     return DISC_WRONG_CODE;
 }
 
@@ -109,15 +143,16 @@ disc_result disc_check_file(disc_read_fn read, void* user, uint64_t size, char* 
         for (i = 0; i < 8; i++) want = want << 8 | head[0x2C + i]; /* the file's size */
     } else if (be32(read, user, 0x18) == WII_MAGIC) {
         if (be32(read, user, 0x200) == NKIT_MAGIC) {
-            snprintf(msg, n, "That disc image is an NKit ISO (.nkit.iso), which this can't read. Turn it back into a "
-                             "whole disc image first (NKit's Recover to ISO), or use an .rvz, .iso or .wbfs file.");
+            snprintf(msg, n, "%s", tr_in(g_system_language, "That disc image is an NKit ISO (.nkit.iso), which this can't "
+                                                            "read. Turn it back into a whole disc image first (NKit's "
+                                                            "Recover to ISO), or use an .rvz, .iso or .wbfs file."));
             return DISC_NKIT;
         }
         want = iso_needs(read, user);
     }
     if (size >= want) return DISC_OK;
-    snprintf(msg, n, "That disc image is incomplete: it has %llu of its %llu MB, so it was only partly copied or "
-                     "downloaded. Copy the whole file again.",
+    snprintf(msg, n, tr_in(g_system_language, "That disc image is incomplete: it has %llu of its %llu MB, so it was only "
+                                              "partly copied or downloaded. Copy the whole file again."),
              (unsigned long long)(size >> 20), (unsigned long long)(want >> 20));
     return DISC_INCOMPLETE;
 }

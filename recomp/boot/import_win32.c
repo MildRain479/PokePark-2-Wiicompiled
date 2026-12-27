@@ -5,7 +5,8 @@
  * main.dol in S2LE01\sys. The extracting is done by decomp-toolkit
  * (tools\dtk.exe beside the program, "dtk disc extract"), which reads all
  * those formats; the disc must be the game's (USA), checked before it is
- * extracted and its main.dol after (disc_verify.h). */
+ * extracted and its main.dol after (disc_verify.h). What it says is in
+ * Windows' language where the port has it (tr.c). */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commdlg.h>
@@ -16,6 +17,7 @@
 
 #include "disc_verify.h"
 #include "game.h"
+#include "tr.h"
 
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -24,12 +26,73 @@
 
 enum { ID_CHOOSE = 1, ID_QUIT };
 
-static HWND sText, sChoose, sQuit;
+static const char kNoDtk[] =
+    "Couldn't start tools\\dtk.exe, which reads disc images: it should be in the tools folder beside the program.";
+static const char kUnreadable[] =
+    "That file couldn't be read as a disc image. Choose a disc image of " GAME_NAME " (USA): an ISO, RVZ, WBFS or the like.";
+static const char kChoose[] =
+    "Choose your copy of the game, a disc image of " GAME_FULL_NAME " (USA): an ISO, RVZ, WBFS or the like.";
+
+static HWND sWindow, sText, sChoose, sQuit;
 static HFONT sFont;
 static char sDir[MAX_PATH]; /* the program's folder */
 static int sDone;           /* 1 set up, -1 quit */
 
-static void set_text(const char* s) { SetWindowTextA(sText, s); }
+static int sDpi = 96;
+#define S(v) MulDiv(v, sDpi, 96)
+
+/* s in the system's language. */
+static const char* say(const char* s) { return tr_in(g_system_language, s); }
+
+/* UTF-8 text as Windows takes it; good until the fourth call after. */
+static const wchar_t* wide(const char* s) {
+    static wchar_t bufs[4][DISC_MSG + 512];
+    static int at;
+    wchar_t* w = bufs[at = (at + 1) % 4];
+    if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, w, DISC_MSG + 512)) w[0] = 0;
+    return w;
+}
+
+/* The words above the buttons, the window made as tall as they need. */
+static void set_text(const char* s) {
+    const wchar_t* w = wide(s);
+    RECT t = {0, 0, S(440), 0}, r, c;
+    HDC dc = GetDC(sText);
+    HGDIOBJ old = SelectObject(dc, sFont);
+    int h;
+    DrawTextW(dc, w, -1, &t, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, old);
+    ReleaseDC(sText, dc);
+    h = t.bottom > S(80) ? t.bottom : S(80);
+    GetWindowRect(sWindow, &r);
+    GetClientRect(sWindow, &c);
+    SetWindowPos(sWindow, NULL, 0, 0, r.right - r.left, r.bottom - r.top - c.bottom + h + S(110), SWP_NOMOVE | SWP_NOZORDER);
+    SetWindowPos(sText, NULL, S(20), S(20), S(440), h, SWP_NOZORDER);
+    SetWindowPos(sChoose, NULL, S(20), h + S(50), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    SetWindowPos(sQuit, NULL, S(340), h + S(50), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    SetWindowTextW(sText, w);
+    InvalidateRect(sWindow, NULL, TRUE);
+}
+
+/* Two lines: what's being done and how long it takes. */
+static void set_step(const char* what, const char* time) {
+    char s[512];
+    snprintf(s, sizeof(s), "%s\r\n%s", say(what), say(time));
+    set_text(s);
+}
+
+static void find_language(void) {
+    static const struct {
+        int id;
+        const char* code;
+    } kIds[] = {{LANG_JAPANESE, "ja"}, {LANG_FRENCH, "fr"}, {LANG_GERMAN, "de"}, {LANG_ITALIAN, "it"}, {LANG_SPANISH, "es"}};
+    const char* code = getenv("RECOMP_SYSTEM_LANGUAGE"); /* for tests */
+    int i, id = PRIMARYLANGID(GetUserDefaultUILanguage());
+    for (i = 0; !(code && *code) && i < 5; i++) {
+        if (kIds[i].id == id) code = kIds[i].code;
+    }
+    g_system_language = tr_language_of(code);
+}
 
 /* Deletes a folder and everything in it. */
 static void remove_tree(const char* path) {
@@ -148,19 +211,18 @@ static int check_image(HWND w, const char* image, char* why, size_t n) {
     why[0] = '\0';
     if (!check_file(image, why, n)) return 0;
     if (run_dtk("info", image, out, sizeof(out)) == -1) {
-        snprintf(why, n, "Couldn't start tools\\dtk.exe, which reads disc images: it should be in the tools folder "
-                         "beside the program.");
+        snprintf(why, n, "%s", say(kNoDtk));
         return 0;
     }
     if (disc_check_info(out, why, n) != DISC_OK) return 0;
-    set_text("Checking your disc image...\r\nThis takes up to a minute.");
+    set_step("Checking your disc image...", "This takes up to a minute.");
     run_dtk("verify", image, out, sizeof(out));
     if (disc_is_original(out)) return 1;
-    return MessageBoxA(w,
-                       "This disc image isn't an exact copy of the original disc.\n\n"
-                       "WBFS and scrubbed copies leave out the disc's padding, and those play normally. A modded or "
-                       "damaged copy may not.\n\nUse it anyway?",
-                       "PokePark", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+    return MessageBoxW(w,
+                       wide(say("This disc image isn't an exact copy of the original disc.\n\n"
+                                "WBFS and scrubbed copies leave out the disc's padding, and those play normally. A modded or "
+                                "damaged copy may not.\n\nUse it anyway?")),
+                       L"PokePark", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
 }
 
 /* Whether the extracted main.dol at path is the one recompiled. */
@@ -173,7 +235,7 @@ static int check_dol(const char* path, char* why, size_t n) {
         (dol = (uint8_t*)malloc((size_t)len)) != NULL && fread(dol, 1, (size_t)len, f) == (size_t)len) {
         r = disc_check_dol(dol, (size_t)len, why, n);
     } else {
-        snprintf(why, n, "The disc image's game code couldn't be read. Is the file complete?");
+        snprintf(why, n, "%s", say("The disc image's game code couldn't be read. Is the file complete?"));
     }
     free(dol);
     if (f) fclose(f);
@@ -195,25 +257,34 @@ static int is_game(const char* dir) {
 
 static void import(HWND w) {
     char image[MAX_PATH] = "", game[MAX_PATH], disc[MAX_PATH], sys[MAX_PATH], from[MAX_PATH], to[MAX_PATH];
-    char why[512];
-    OPENFILENAMEA ofn;
+    char why[DISC_MSG];
+    wchar_t picked[MAX_PATH] = L"";
+    BOOL lossy = FALSE;
+    OPENFILENAMEW ofn;
     int code;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = w;
-    ofn.lpstrFilter = "Disc images (*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs)\0*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs\0"
-                      "All files (*.*)\0*.*\0";
-    ofn.lpstrFile = image;
-    ofn.nMaxFile = sizeof(image);
-    ofn.lpstrTitle = "Choose your copy of " GAME_NAME;
+    ofn.lpstrFilter = L"ISO, RVZ, WBFS, ... (*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs)\0*.iso;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs\0"
+                      L"*.*\0*.*\0";
+    ofn.lpstrFile = picked;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = wide(say("Choose your copy of " GAME_NAME));
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
-    if (!GetOpenFileNameA(&ofn)) return;
+    if (!GetOpenFileNameW(&ofn)) return;
+    /* A name this system's code page hasn't, as a Japanese one elsewhere:
+     * its short (8.3) name. */
+    WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, picked, -1, image, sizeof(image), NULL, &lossy);
+    if (lossy) {
+        wchar_t brief[MAX_PATH];
+        DWORD got = GetShortPathNameW(picked, brief, MAX_PATH);
+        if (got && got < MAX_PATH) WideCharToMultiByte(CP_ACP, 0, brief, -1, image, sizeof(image), NULL, NULL);
+    }
     EnableWindow(sChoose, FALSE);
-    set_text("Checking your disc image...");
+    set_text(say("Checking your disc image..."));
     if (!check_image(w, image, why, sizeof(why))) {
         EnableWindow(sChoose, TRUE);
-        set_text(why[0] ? why : "Choose your copy of the game, a disc image of " GAME_FULL_NAME
-                                " (USA): an ISO, RVZ, WBFS or the like.");
+        set_text(why[0] ? why : say(kChoose));
         return;
     }
     snprintf(game, sizeof(game), "%s\\" GAME_ID, sDir);
@@ -221,17 +292,12 @@ static void import(HWND w) {
     snprintf(sys, sizeof(sys), "%s\\sys", game);
     remove_tree(disc); /* what an earlier try left */
     CreateDirectoryA(game, NULL);
-    set_text("Setting the game up from your disc image...\r\nThis takes a minute or two.");
+    set_step("Setting the game up from your disc image...", "This takes a minute or two.");
     code = extract(image, disc);
     if (code != 0 || !is_game(disc)) {
         remove_tree(disc);
         EnableWindow(sChoose, TRUE);
-        set_text(code == -1 ? "Couldn't start tools\\dtk.exe, which reads disc images: it should be in the "
-                              "tools folder beside PokePark.exe."
-                 : code != 0 ? "That file couldn't be read as a disc image. Choose a PokePark 2 disc image "
-                               "(ISO, RVZ, WBFS...)."
-                             : "That disc isn't " GAME_FULL_NAME " (USA, " GAME_ID "). Choose that "
-                               "game's disc image.");
+        set_text(say(code == -1 ? kNoDtk : code != 0 ? kUnreadable : kChoose));
         return;
     }
     /* main.dol where the game is looked for, as in the source tree. */
@@ -246,7 +312,7 @@ static void import(HWND w) {
     snprintf(to, sizeof(to), "%s\\main.dol", sys);
     if (!CopyFileA(from, to, FALSE)) {
         EnableWindow(sChoose, TRUE);
-        set_text("The disc image was read, but main.dol couldn't be copied. Is the folder read-only?");
+        set_text(say("The disc image was read, but main.dol couldn't be copied. Is the folder read-only?"));
         return;
     }
     sDone = 1;
@@ -289,9 +355,10 @@ static int fail(const char* why) {
  * what went wrong, and returns 1 with main.dol's path once the game is set
  * up. The checks are the same, except that the exact-copy question is left
  * out, as nobody is there to ask: main.dol is still checked against the
- * recompiled one. */
+ * recompiled one. All in English, as the launcher is (g_system_language is
+ * left unset). */
 int import_image(const char* image, char* mainDol, size_t n) {
-    char game[MAX_PATH], disc[MAX_PATH], sys[MAX_PATH], from[MAX_PATH], to[MAX_PATH], why[512];
+    char game[MAX_PATH], disc[MAX_PATH], sys[MAX_PATH], from[MAX_PATH], to[MAX_PATH], why[DISC_MSG];
     static char info[16384];
     int code;
     if (!program_dir()) return fail("Couldn't find the program's folder.");
@@ -299,8 +366,7 @@ int import_image(const char* image, char* mainDol, size_t n) {
     why[0] = '\0';
     if (!check_file(image, why, sizeof(why))) return fail(why);
     if (run_dtk("info", image, info, sizeof(info)) == -1) {
-        return fail("Couldn't start tools\\dtk.exe, which reads disc images: it should be in the tools folder "
-                    "beside the program.");
+        return fail(kNoDtk);
     }
     if (disc_check_info(info, why, sizeof(why)) != DISC_OK) return fail(why);
     snprintf(game, sizeof(game), "%s\\" GAME_ID, sDir);
@@ -335,12 +401,12 @@ int import_game(char* mainDol, size_t n) {
     RECT r = {0, 0, 480, 190};
     NONCLIENTMETRICSA ncm;
     MSG m;
-    int dpi;
     if (!program_dir()) return 0;
+    find_language();
     SetProcessDPIAware();
-    dpi = GetDeviceCaps(GetDC(NULL), LOGPIXELSY);
-    r.right = MulDiv(r.right, dpi, 96);
-    r.bottom = MulDiv(r.bottom, dpi, 96);
+    sDpi = GetDeviceCaps(GetDC(NULL), LOGPIXELSY);
+    r.right = S(r.right);
+    r.bottom = S(r.bottom);
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleA(NULL);
@@ -353,22 +419,21 @@ int import_game(char* mainDol, size_t n) {
     w = CreateWindowA(wc.lpszClassName, "PokePark", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT,
                       CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
     if (!w) return 0;
+    sWindow = w;
     ncm.cbSize = sizeof(ncm);
     SystemParametersInfoA(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
     sFont = CreateFontIndirectA(&ncm.lfMessageFont);
-#define S(v) MulDiv(v, dpi, 96)
-    sText = CreateWindowA("STATIC",
-                          GAME_NAME " isn't set up yet. Choose your copy of the game, a disc image of "
-                          GAME_FULL_NAME " (USA): an ISO, RVZ, WBFS or the like.",
-                          WS_CHILD | WS_VISIBLE, S(20), S(20), S(440), S(80), w, NULL, wc.hInstance, NULL);
-    sChoose = CreateWindowA("BUTTON", "Choose game file...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+    sText = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX, S(20), S(20), S(440), S(80), w, NULL,
+                          wc.hInstance, NULL);
+    sChoose = CreateWindowW(L"BUTTON", wide(say("Choose game file...")), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                             S(20), S(130), S(200), S(36), w, (HMENU)ID_CHOOSE, wc.hInstance, NULL);
-    sQuit = CreateWindowA("BUTTON", "Quit", WS_CHILD | WS_VISIBLE | WS_TABSTOP, S(360), S(130), S(100), S(36), w,
+    sQuit = CreateWindowW(L"BUTTON", wide(say("Quit")), WS_CHILD | WS_VISIBLE | WS_TABSTOP, S(340), S(130), S(120), S(36), w,
                           (HMENU)ID_QUIT, wc.hInstance, NULL);
-#undef S
     SendMessageA(sText, WM_SETFONT, (WPARAM)sFont, TRUE);
     SendMessageA(sChoose, WM_SETFONT, (WPARAM)sFont, TRUE);
     SendMessageA(sQuit, WM_SETFONT, (WPARAM)sFont, TRUE);
+    set_text(say(GAME_NAME " isn't set up yet. Choose your copy of the game, a disc image of "
+                 GAME_FULL_NAME " (USA): an ISO, RVZ, WBFS or the like."));
     ShowWindow(w, SW_SHOW);
     SetFocus(sChoose);
     while (!sDone && GetMessageA(&m, NULL, 0, 0) > 0) {

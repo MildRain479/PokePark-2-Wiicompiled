@@ -70,7 +70,22 @@ extern int (*g_host_prompt_icon)(uint32_t button, int layer, uint8_t* coverage, 
 #define HOST_PROMPT_ALONE 0x80000000u
 /* Changes whenever those icons may have. */
 extern uint32_t (*g_host_prompt_generation)(void);
+/* Whether the screen was touched last (on a phone; NULL elsewhere): the
+ * title's "Please Press 2" is taken off then. Changes only with the
+ * generation. */
+extern int (*g_host_touch_last)(void);
 /* The name of what the player has bound to a button (a HOST_PAD_* bit) on
  * the device used last, as the settings menu shows it ("Q", "LB"); "" if
  * nothing is. For text that names it (hle_text.c). */
 extern void (*g_host_button_name)(uint32_t button, char* out, int n);
+/* What the game shows, for the touch controls (hle_game.c's
+ * hle_touch_mode, read on the game's thread): a movie that can be skipped
+ * (hle_movie_skip), the title screen, a message waiting to be read, a
+ * cutscene, or the game itself. */
+enum { HLE_TOUCH_PLAY, HLE_TOUCH_MOVIE, HLE_TOUCH_TITLE, HLE_TOUCH_MESSAGE, HLE_TOUCH_CUTSCENE, HLE_TOUCH_YES_NO };
+int hle_touch_mode(void);
+void hle_movie_skip(void);
+/* With a Yes/No up in the park (HLE_TOUCH_YES_NO, hle_minimap.c), the one
+ * highlighted on it: Yes (1) or No (0); -1 while that's moving over. Left
+ * moves it to Yes, right to No. */
+int hle_yes_no_highlighted(void);

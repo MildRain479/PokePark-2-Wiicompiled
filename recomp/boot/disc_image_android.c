@@ -13,6 +13,7 @@
 
 #include "game.h"
 #include "disc_verify.h"
+#include "tr.h"
 #include "nod.h"
 #include "../patches/hle.h"
 
@@ -60,7 +61,7 @@ int disc_image_open(int fd, char* err, size_t n) {
     options.preloader_threads = 1;
     if (nod_disc_open_stream(&stream, &options, &sDisc) != NOD_RESULT_OK) {
         why = nod_error_message();
-        snprintf(err, n, "That file isn't a disc image this can read%s%s.", why ? ": " : "", why ? why : "");
+        snprintf(err, n, tr_in(g_system_language, "That file isn't a disc image this can read%s%s."), why ? ": " : "", why ? why : "");
         return 1;
     }
     if (nod_disc_header(sDisc, &header) != NOD_RESULT_OK ||
@@ -72,7 +73,7 @@ int disc_image_open(int fd, char* err, size_t n) {
         nod_partition_meta(sPartition, &sMeta) != NOD_RESULT_OK || !sMeta.raw_dol.data || !sMeta.raw_fst.data ||
         !sMeta.raw_boot.data || sMeta.raw_boot.size < 0x440) {
         why = nod_error_message();
-        snprintf(err, n, "The disc image's game data couldn't be read%s%s.", why ? ": " : "", why ? why : "");
+        snprintf(err, n, tr_in(g_system_language, "The disc image's game data couldn't be read%s%s."), why ? ": " : "", why ? why : "");
         close_image();
         return 1;
     }

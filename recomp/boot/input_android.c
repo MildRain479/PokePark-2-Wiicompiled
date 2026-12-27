@@ -18,6 +18,7 @@
  *
  * Events come in on the activity's thread (window_android.c); the game's
  * thread reads them at each poll. */
+#include <sys/system_properties.h>
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/looper.h>
@@ -33,6 +34,7 @@
 
 #include "host_input.h"
 #include "host_settings.h"
+#include "gyro_sh5001.h"
 #include "motion.h"
 #include "tr.h"
 
@@ -76,12 +78,14 @@ static uint32_t key_bit(int32_t code) {
 /* ------------------------------------------------------------------------ */
 /* Touches */
 
-enum { ROLE_FREE, ROLE_NEW, ROLE_STICK, ROLE_BUTTON, ROLE_CAMERA, ROLE_USED };
+/* ROLE_BOOK: on the open Options book, a tap or a drag (its rows scrolled). */
+enum { ROLE_FREE, ROLE_NEW, ROLE_STICK, ROLE_BUTTON, ROLE_CAMERA, ROLE_USED, ROLE_BOOK };
 #define MAX_TOUCHES 10
 
 typedef struct {
     int id, role, gone; /* gone: lifted, still to be seen by the game */
     float x0, y0, x, y, lastX, lastY;
+    float vy; /* ROLE_BOOK's: how fast it's dragged, pixels a read */
     uint32_t bit; /* ROLE_BUTTON's */
     int64_t down; /* when it touched, in ms */
 } Touch;
@@ -251,6 +255,8 @@ static const Control kButtons[] = {
     {0.9f, 0.8f, 0.45f, HOST_PAD_MINUS, "-"},      {2.1f, 0.8f, 0.45f, HOST_PAD_PLUS, "+"},
 };
 #define BUTTONS ((int)(sizeof(kButtons) / sizeof(kButtons[0])))
+/* A movie's Skip, where 2 is. */
+static const Control kSkip = {-1.7f, -1.9f, 0.85f, 0, "Skip"};
 
 static void place(const Control* c, int w, int h, float* x, float* y, float* r) {
     float u = h / 9.0f;
@@ -263,6 +269,8 @@ static void place(const Control* c, int w, int h, float* x, float* y, float* r) 
 /* Reading, on the game's thread */
 
 static int sControllerLast;
+static volatile int sMode; /* hle_touch_mode(), at the last read */
+static float sGlide;       /* the Options rows still gliding, pixels a read */
 static uint32_t sTouchHeld;            /* buttons held by touches */
 static float sStickX, sStickY;         /* the touch stick, -1 to 1, y up */
 static float sCamX, sCamY, sPtrX, sPtrY; /* dragged since the last read, in mouse pixels */
@@ -270,6 +278,42 @@ static float sCamX, sCamY, sPtrX, sPtrY; /* dragged since the last read, in mous
 /* A screen's drag as so many mouse pixels: about as the mouse turns the
  * camera across a window. */
 static float drag_scale(int w) { return w > 0 ? 1600.0f / w : 1.0f; }
+
+/* A Yes/No in the park (HLE_TOUCH_YES_NO): Yes (1) or No (0) at (x, y),
+ * or -1. Side by side in the lower half of the 16:9 picture, Yes on the
+ * left, each with room around it. */
+static int yes_no_at(float x, float y, int w, int h) {
+    float pw = w < h * 16.0f / 9.0f ? (float)w : h * 16.0f / 9.0f, ph = pw * 9.0f / 16.0f;
+    float u = (x - (w - pw) / 2) / pw, v = (y - (h - ph) / 2) / ph;
+    if (v < 0.45f || v > 0.9f) return -1;
+    if (u >= 0.15f && u <= 0.48f) return 1;
+    if (u >= 0.52f && u <= 0.85f) return 0;
+    return -1;
+}
+
+/* Each read, a Yes/No touched: left for Yes or right for No until that
+ * one's highlighted, a tenth of a second pressed and a tenth let go, then
+ * 2. */
+static int sYesGoal = -1; /* the one touched (1 Yes, 0 No); -1 if none */
+static int64_t sYesStart, sYesPhase;
+static uint32_t sYesBit;
+static uint32_t yes_no_step(void) {
+    int64_t now = now_ms();
+    int on;
+    if (sYesGoal < 0) return 0;
+    if (sMode != HLE_TOUCH_YES_NO || now - sYesStart > 3000) {
+        sYesGoal = -1;
+        return sYesBit = 0;
+    }
+    if (now - sYesPhase < 100) return sYesBit;
+    sYesPhase = now;
+    if (sYesBit) {
+        if (sYesBit == HOST_PAD_2) sYesGoal = -1;
+        return sYesBit = 0;
+    }
+    if ((on = hle_yes_no_highlighted()) < 0) return 0; /* moving over: waited for */
+    return sYesBit = on == sYesGoal ? HOST_PAD_2 : sYesGoal ? HOST_PAD_SCREEN_LEFT : HOST_PAD_SCREEN_RIGHT;
+}
 
 /* Gives each new touch its role, and works out what the touches hold. */
 static void touches(int w, int h) {
@@ -282,9 +326,41 @@ static void touches(int w, int h) {
         if (t->role == ROLE_FREE) continue;
         if (t->role == ROLE_NEW) {
             int open = menu_is_open();
+            {
+                const char* e = getenv("RECOMP_TOUCH_LOG");
+                if (e && *e == '1')
+                    fprintf(stderr, "touch state: a touch at %.0f %.0f, mode %d, highlighted %d, answering %d\n", t->x0, t->y0,
+                            sMode, hle_yes_no_highlighted(), sYesGoal);
+            }
             t->role = ROLE_CAMERA;
             if (g_settings.touch_controls) sControllerLast = 0;
-            if (open || !g_settings.touch_controls) {
+            if (!open && (sMode == HLE_TOUCH_TITLE || sMode == HLE_TOUCH_MESSAGE || sMode == HLE_TOUCH_CUTSCENE)) {
+                /* The controls are hidden: a touch anywhere is 2, to start
+                 * or read on (the save file screen's Options button aside),
+                 * with the controls on or off. */
+                if (options_touch((int)t->x0, (int)t->y0)) t->role = ROLE_USED;
+                else {
+                    t->role = ROLE_BUTTON;
+                    t->bit = HOST_PAD_2;
+                }
+            } else if (!open && sMode == HLE_TOUCH_YES_NO) {
+                /* A Yes/No in the park, the controls hidden: Yes or No
+                 * touched is highlighted, then 2 pressed. */
+                int yes = yes_no_at(t->x0, t->y0, w, h);
+                if (yes >= 0 && sYesGoal < 0) {
+                    sYesGoal = yes;
+                    sYesStart = sYesPhase = now_ms();
+                    sYesBit = 0;
+                }
+                t->role = ROLE_USED;
+            } else if (!open && sMode == HLE_TOUCH_MOVIE) {
+                place(&kSkip, w, h, &cx, &cy, &r);
+                if (hypotf(t->x0 - cx, t->y0 - cy) < r * 1.25f) hle_movie_skip();
+                t->role = ROLE_USED;
+            } else if (open) {
+                t->role = ROLE_BOOK; /* a tap once it's lifted, unless it's dragged */
+                t->bit = 0;
+            } else if (!g_settings.touch_controls) {
                 /* With the controls off, touches still work the Options
                  * tab and buttons (so they can be turned on again). */
                 options_touch((int)t->x0, (int)t->y0);
@@ -323,6 +399,19 @@ static void touches(int w, int h) {
         } else if (t->role == ROLE_BUTTON && (!t->gone || now_ms() - t->down < TAP_MS)) {
             held |= t->bit;
             if (t->gone) continue; /* held on, freed once TAP_MS is up */
+        } else if (t->role == ROLE_BOOK) {
+            /* Dragged a fiftieth of the screen's height, it scrolls with the
+             * finger, and is no tap; let go, the rows glide on and slow. */
+            sGlide = 0;
+            if (!t->bit && fabsf(t->y - t->y0) > h / 50.0f) {
+                t->bit = 1;
+                options_drag(t->y - t->y0);
+            } else if (t->bit) {
+                options_drag(t->y - t->lastY);
+                t->vy = t->vy * 0.5f + (t->y - t->lastY) * 0.5f;
+            }
+            if (t->gone && !t->bit) options_touch((int)t->x0, (int)t->y0);
+            if (t->gone && t->bit && fabsf(t->vy) > h / 400.0f) sGlide = t->vy;
         } else if (t->role == ROLE_CAMERA) {
             float k = drag_scale(w);
             sCamX += (t->x - t->lastX) * k;
@@ -334,6 +423,12 @@ static void touches(int w, int h) {
         t->lastY = t->y;
         if (t->gone) t->role = ROLE_FREE;
     }
+    if (sGlide != 0) {
+        options_drag(sGlide);
+        sGlide *= 0.92f;
+        if (fabsf(sGlide) < 0.5f || !menu_is_open()) sGlide = 0;
+    }
+    held |= yes_no_step();
     sTouchHeld = held;
     sStickX = sx;
     sStickY = sy;
@@ -404,8 +499,10 @@ int input_controller_last(void) {
     return forced || sControllerLast;
 }
 
+/* The controls while the game can be played; hidden on the title, in
+ * movies, the story's scenes and while a message waits to be read. */
 int input_touch_shown(void) {
-    return g_settings.touch_controls && !menu_is_open() && !input_controller_last();
+    return g_settings.touch_controls && !menu_is_open() && !input_controller_last() && sMode == HLE_TOUCH_PLAY;
 }
 
 /* The buttons held at the last read, as the menus and the minigames have
@@ -433,6 +530,7 @@ static int read_pad(int chan, uint32_t* held) {
     game_screen_size(&w, &h);
     pthread_mutex_lock(&sLock);
     controller_state(&buttons, &stick);
+    sMode = hle_touch_mode();
     touches(w, h);
     pthread_mutex_unlock(&sLock);
     options_controller(buttons, buttons | stick);
@@ -453,6 +551,9 @@ static int read_pad(int chan, uint32_t* held) {
     return 1;
 }
 
+static int sSensorsOn; /* the motion sensors, below */
+static void motion_note(char kind, float x, float y, float z);
+
 static void read_sticks(float* lx, float* ly, float* rx, float* ry) {
     *lx = *ly = *rx = *ry = 0;
     if (menu_is_open()) return;
@@ -460,6 +561,7 @@ static void read_sticks(float* lx, float* ly, float* rx, float* ry) {
     *ly = -stick_axis(sAxis[1]);
     *rx = stick_axis(sAxis[2]);
     *ry = -stick_axis(sAxis[3]);
+    if (sSensorsOn && (*rx != 0 || *ry != 0)) motion_note('s', *rx, *ry, 0);
     if (*lx == 0 && *ly == 0) {
         *lx = sStickX;
         *ly = sStickY;
@@ -492,10 +594,11 @@ static void read_pointer(float* dx, float* dy) {
     *dx = sPtrX * g_settings.mouse_sensitivity;
     *dy = sPtrY * g_settings.mouse_sensitivity;
     sPtrX = sPtrY = 0;
+    if (sSensorsOn && (*dx != 0 || *dy != 0)) motion_note('t', *dx, *dy, 0);
 }
 
 /* Rumble: the vibrator of the controller pressed last (InputDevice's),
- * or else the handheld's own, through Java on the game thread. Each buzz
+ * or else the handheld's own, through Java (java_call). Each buzz
  * lasts RUMBLE_MS unless sent again, which it is every RESEND_MS while the
  * game keeps the motor on (at each pad read), so a lost "off" can't leave
  * it going. */
@@ -511,11 +614,61 @@ static int32_t sVibratorDevice = -2; /* the device it is for (-1: the handheld's
 static int sRumbleOn;
 static double sRumbleSent, sPreviewEnd;
 
-static JNIEnv* jni(void) {
+/* Java, for the game thread. The game runs on fiber stacks (hle_thread.c),
+ * which the Java VM takes for an overflowed stack: about half of the calls
+ * made from there failed with a StackOverflowError (logged 2026-12-27).
+ * So they are made on a thread of their own, and waited for. */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    int started;
+    int (*fn)(JNIEnv* env, int arg); /* the call to make, or NULL: none */
+    int arg, result;
+} sJava = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, NULL, 0, 0};
+
+static void* java_thread(void* vm) {
     JNIEnv* env;
-    if (!g_android_app || (*g_android_app->activity->vm)->AttachCurrentThread(g_android_app->activity->vm, &env, NULL))
-        return NULL;
-    return env;
+    int ok = (*(JavaVM*)vm)->AttachCurrentThreadAsDaemon((JavaVM*)vm, &env, NULL) == JNI_OK;
+    pthread_mutex_lock(&sJava.lock);
+    for (;;) {
+        while (!sJava.fn) pthread_cond_wait(&sJava.cond, &sJava.lock);
+        sJava.result = -1;
+        if (ok && !(*env)->PushLocalFrame(env, 32)) {
+            sJava.result = sJava.fn(env, sJava.arg);
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionClear(env);
+                sJava.result = -1;
+            }
+            (*env)->PopLocalFrame(env, NULL);
+        }
+        sJava.fn = NULL;
+        pthread_cond_broadcast(&sJava.cond);
+    }
+    return NULL;
+}
+
+/* fn(env, arg) on that thread: its result, or -1 if it couldn't be done.
+ * Only the game thread asks. */
+static int java_call(int (*fn)(JNIEnv* env, int arg), int arg) {
+    int r;
+    if (!g_android_app) return -1;
+    pthread_mutex_lock(&sJava.lock);
+    if (!sJava.started) {
+        pthread_t t;
+        if (pthread_create(&t, NULL, java_thread, g_android_app->activity->vm)) {
+            pthread_mutex_unlock(&sJava.lock);
+            return -1;
+        }
+        pthread_detach(t);
+        sJava.started = 1;
+    }
+    sJava.arg = arg;
+    sJava.fn = fn;
+    pthread_cond_broadcast(&sJava.cond);
+    while (sJava.fn) pthread_cond_wait(&sJava.cond, &sJava.lock);
+    r = sJava.result;
+    pthread_mutex_unlock(&sJava.lock);
+    return r;
 }
 
 static int jni_failed(JNIEnv* env) {
@@ -555,12 +708,11 @@ static jobject vibrator(JNIEnv* env) {
 }
 
 /* A buzz of ms at the rumble setting's strength, or 0: stopped. */
-static void vibrate(int ms) {
+static int vibrate_java(JNIEnv* env, int ms) {
     static const int kAmplitude[4] = {0, 80, 160, 255};
-    JNIEnv* env = jni();
-    jobject v;
+    jobject v = vibrator(env);
     jclass vc, ec;
-    if (!env || !(v = vibrator(env))) return;
+    if (!v) return -1;
     vc = (*env)->FindClass(env, "android/os/Vibrator");
     if (ms <= 0 || !g_settings.rumble) {
         (*env)->CallVoidMethod(env, v, (*env)->GetMethodID(env, vc, "cancel", "()V"));
@@ -591,8 +743,10 @@ static void vibrate(int ms) {
         else if (effect)
             (*env)->CallVoidMethod(env, v, (*env)->GetMethodID(env, vc, "vibrate", "(Landroid/os/VibrationEffect;)V"), effect);
     }
-    jni_failed(env);
+    return jni_failed(env) ? -1 : 0;
 }
+
+static void vibrate(int ms) { java_call(vibrate_java, ms); }
 
 static void rumble(int chan, int on) {
     if (chan != 0 || on == sRumbleOn) return;
@@ -631,7 +785,7 @@ extern struct android_app* g_android_app; /* window_android.c */
 static ASensorManager* sSensorManager;
 static const ASensor *sAccel, *sGyro;
 static ASensorEventQueue* sSensorQueue;
-static int sSensorsOn, sRotation;
+static int sRotation;
 
 static void sensors_find(void) {
     static int tried;
@@ -644,23 +798,13 @@ static void sensors_find(void) {
 }
 
 /* A device's USB vendor (InputDevice.getVendorId), or 0. */
-static int device_vendor(int32_t id) {
-    JNIEnv* env;
-    jclass cls;
+static int device_vendor(JNIEnv* env, int id) {
+    jclass cls = (*env)->FindClass(env, "android/view/InputDevice");
     jobject dev;
-    int v = 0;
-    if (!g_android_app || (*g_android_app->activity->vm)->AttachCurrentThread(g_android_app->activity->vm, &env, NULL))
-        return 0;
-    cls = (*env)->FindClass(env, "android/view/InputDevice");
-    if (cls) {
-        dev = (*env)->CallStaticObjectMethod(env, cls, (*env)->GetStaticMethodID(env, cls, "getDevice", "(I)Landroid/view/InputDevice;"), id);
-        if (dev) v = (*env)->CallIntMethod(env, dev, (*env)->GetMethodID(env, cls, "getVendorId", "()I"));
-    }
-    if ((*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env);
-        v = 0;
-    }
-    return v;
+    if (!cls) return 0;
+    dev = (*env)->CallStaticObjectMethod(env, cls, (*env)->GetStaticMethodID(env, cls, "getDevice", "(I)Landroid/view/InputDevice;"), id);
+    if (!dev || (*env)->ExceptionCheck(env)) return 0;
+    return (*env)->CallIntMethod(env, dev, (*env)->GetMethodID(env, cls, "getVendorId", "()I"));
 }
 
 int input_pad_family(void) {
@@ -668,7 +812,7 @@ int input_pad_family(void) {
     static int family = PAD_ICONS_XBOX;
     int32_t id = sPadDevice;
     if (id != known) {
-        int v = id >= 0 ? device_vendor(id) : 0;
+        int v = id >= 0 ? java_call(device_vendor, id) : 0;
         family = v == 0x054C ? PAD_ICONS_PLAYSTATION : v == 0x057E ? PAD_ICONS_NINTENDO : PAD_ICONS_XBOX;
         known = id;
     }
@@ -681,31 +825,19 @@ int input_has_gyro(void) {
 }
 
 /* The screen's turn from the device's own way up (Surface.ROTATION_*):
- * the sensors' axes are the device's. */
-static int display_rotation(void) {
-    JNIEnv* env;
-    jobject act;
-    jclass cls;
-    jobject wm, display;
-    int r = 0;
-    if (!g_android_app || (*g_android_app->activity->vm)->AttachCurrentThread(g_android_app->activity->vm, &env, NULL))
-        return 0;
-    act = g_android_app->activity->clazz;
-    cls = (*env)->GetObjectClass(env, act);
-    wm = (*env)->CallObjectMethod(env, act, (*env)->GetMethodID(env, cls, "getWindowManager", "()Landroid/view/WindowManager;"));
-    if (wm) {
-        jclass wmc = (*env)->GetObjectClass(env, wm);
-        display = (*env)->CallObjectMethod(env, wm, (*env)->GetMethodID(env, wmc, "getDefaultDisplay", "()Landroid/view/Display;"));
-        if (display) {
-            jclass dc = (*env)->GetObjectClass(env, display);
-            r = (*env)->CallIntMethod(env, display, (*env)->GetMethodID(env, dc, "getRotation", "()I"));
-        }
-    }
-    if ((*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env);
-        r = 0;
-    }
-    return r & 3;
+ * the sensors' axes are the device's. By java_call: -1 if it can't be told. */
+static int display_rotation(JNIEnv* env, int unused) {
+    jobject act = g_android_app->activity->clazz;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    jobject wm = (*env)->CallObjectMethod(env, act, (*env)->GetMethodID(env, cls, "getWindowManager", "()Landroid/view/WindowManager;"));
+    jobject display;
+    (void)unused;
+    if (!wm || (*env)->ExceptionCheck(env)) return -1;
+    cls = (*env)->GetObjectClass(env, wm);
+    display = (*env)->CallObjectMethod(env, wm, (*env)->GetMethodID(env, cls, "getDefaultDisplay", "()Landroid/view/Display;"));
+    if (!display || (*env)->ExceptionCheck(env)) return -1;
+    cls = (*env)->GetObjectClass(env, display);
+    return (*env)->CallIntMethod(env, display, (*env)->GetMethodID(env, cls, "getRotation", "()I")) & 3;
 }
 
 /* A sensor's reading, in the device's axes, in the controller's (motion.h):
@@ -752,8 +884,44 @@ static void motion_log(int type, const float d[3], const float v[3], double now)
     }
 }
 
+/* RECOMP_MOTION_RECORD=<file>: every reading, for playing a hand's own
+ * movements back through motion.h: a or g, the time in ns, and the reading
+ * as the sensor gave it, in the device's axes. At most about 20 minutes. */
+static void motion_record(char kind, int64_t at, const float v[3]) {
+    static FILE* f;
+    static int tried, left = 400000;
+    if (!tried) {
+        const char* e = getenv("RECOMP_MOTION_RECORD");
+        tried = 1;
+        if (e && *e) f = fopen(e, "w");
+    }
+    if (!f || left <= 0) return;
+    fprintf(f, "%c %lld %.4f %.4f %.4f\n", kind, (long long)at, v[0], v[1], v[2]);
+    if (--left % 300 == 0) fflush(f);
+}
+
+/* And what else the pointer goes by: r, a display turn other than the one
+ * gone by (or -1: not told), and that one; y, the turning as the game took
+ * it, and whether there was any; s, the right stick; t, the touch or mouse. */
+static void motion_note(char kind, float x, float y, float z) {
+    float v[3] = {x, y, z};
+    motion_record(kind, (int64_t)(now_seconds() * 1e9), v);
+}
+
+/* Whether it is the gyroscope whose driver spoils it (gyro_sh5001.h): known
+ * on the AYN Thor. RECOMP_GYRO_FIX=0 leaves it as it is, 1 has it so on any. */
+static int gyro_spoiled(void) {
+    char model[PROP_VALUE_MAX] = "";
+    const char *name = ASensor_getName(sGyro), *e = getenv("RECOMP_GYRO_FIX");
+    if (e && *e) return *e == '1';
+    __system_property_get("ro.product.model", model);
+    return name && !strncmp(name, "sh5001", 6) && strstr(model, "Thor");
+}
+
 static void sensors_poll(void) {
     static int64_t lastAccel, lastGyro;
+    static int spoiled;
+    static double nextTurn;
     double now = now_seconds();
     int want = motion_wanted(now) && input_has_gyro();
     ASensorEvent ev[16];
@@ -771,7 +939,12 @@ static void sensors_poll(void) {
              * round the device's y and its rest read upright with the
              * display's turn, but a quarter turn more had that read as
              * rolling, and tilt steering lean hard to one side. */
-            sRotation = display_rotation();
+            int turn = java_call(display_rotation, 0);
+            if (turn >= 0) sRotation = turn;
+            nextTurn = now + 0.5;
+            motion_note('r', (float)turn, 0, 0);
+            spoiled = gyro_spoiled();
+            sh5001_start();
             ASensorEventQueue_registerSensor(sSensorQueue, sAccel, 10000, 0);
             ASensorEventQueue_registerSensor(sSensorQueue, sGyro, 5000, 0);
             lastAccel = lastGyro = 0;
@@ -783,11 +956,28 @@ static void sensors_poll(void) {
         sSensorsOn = want;
     }
     if (!sSensorsOn) return;
+    if (now >= nextTurn) {
+        /* Asked again while on: just as the game comes up, the display can
+         * still be the other way (a round recorded 2026-12-26 began so). */
+        int turn = java_call(display_rotation, 0);
+        nextTurn = now + 0.5;
+        if (turn != sRotation) motion_note('r', (float)turn, (float)sRotation, 0);
+        if (turn >= 0 && turn != sRotation) {
+            sRotation = turn;
+            motion_off();
+        }
+    }
     while ((n = ASensorEventQueue_getEvents(sSensorQueue, ev, 16)) > 0) {
         for (i = 0; i < n; i++) {
             float v[3];
-            device_to_pad(ev[i].data, v);
+            float d[3] = {ev[i].data[0], ev[i].data[1], ev[i].data[2]};
+            if (ev[i].type == ASENSOR_TYPE_GYROSCOPE && spoiled) {
+                if (lastGyro && ev[i].timestamp - lastGyro > 25000000) sh5001_start();
+                sh5001_fix(d);
+            }
+            device_to_pad(d, v);
             motion_log(ev[i].type, ev[i].data, v, now);
+            motion_record(ev[i].type == ASENSOR_TYPE_GYROSCOPE ? 'g' : 'a', ev[i].timestamp, ev[i].data);
             if (ev[i].type == ASENSOR_TYPE_ACCELEROMETER) {
                 motion_accel(v, lastAccel ? (ev[i].timestamp - lastAccel) * 1e-9f : 0, now);
                 lastAccel = ev[i].timestamp;
@@ -799,7 +989,11 @@ static void sensors_poll(void) {
     }
 }
 
-static int read_gyro(float* yaw, float* pitch) { return motion_gyro_read(yaw, pitch, now_seconds()); }
+static int read_gyro(float* yaw, float* pitch) {
+    int on = motion_gyro_read(yaw, pitch, now_seconds());
+    if (sSensorsOn) motion_note('y', *yaw, *pitch, (float)on);
+    return on;
+}
 static int read_tilt(float* roll, float* pitch) { return motion_tilt_read(roll, pitch, now_seconds()); }
 
 static int script_input(uint32_t held) { return options_script(held) || menu_is_open(); }
@@ -904,13 +1098,26 @@ static void draw_knob(float sx, float sy) {
     disc(x + sx * r * 0.6f, y - sy * r * 0.6f, r * 0.42f, 0, 0xA0FFFFFFu);
 }
 
-static void draw_button(int b, int held) {
+static void draw_control(const Control* c, int held) {
     float x, y, r;
-    size_t len = strlen(kButtons[b].label);
-    place(&kButtons[b], sW, sH, &x, &y, &r);
+    size_t len = strlen(c->label);
+    place(c, sW, sH, &x, &y, &r);
     disc(x, y, r, 0, held ? 0x90FFFFFFu : 0x50000000u);
     disc(x, y, r, r * 0.08f, 0xA0FFFFFFu);
-    text(kButtons[b].label, x, y, len > 2 ? r * 0.55f : r * 1.1f, r * 1.7f, held ? 0xFF303030u : 0xFFFFFFFFu);
+    text(c->label, x, y, len > 2 ? r * 0.55f : r * 1.1f, r * 1.7f, held ? 0xFF303030u : 0xFFFFFFFFu);
+}
+
+static void draw_button(int b, int held) { draw_control(&kButtons[b], held); }
+
+/* The title's "Touch the screen", where its "Please Press 2" was (taken
+ * off while the screen's touched: hle_prompts.c), with a dark edge to read
+ * on the moving picture. */
+static void draw_title_hint(void) {
+    static const int kEdge[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    float size = sH * 0.05f, cx = sW / 2.0f, cy = sH * 0.785f, e = size * 0.06f + 1;
+    int i;
+    for (i = 0; i < 8; i++) text("Touch the screen", cx + kEdge[i][0] * e, cy + kEdge[i][1] * e, size, sW * 0.6f, 0xC0000000u);
+    text("Touch the screen", cx, cy, size, sW * 0.6f, 0xFFFFFFFFu);
 }
 
 /* A control's box (x, y, w, h), on the screen. */
@@ -990,40 +1197,75 @@ int menu_changed_part(int* r) {
     return 1;
 }
 
+/* sPx made w x h; 0 if it can't be. */
+static int sized(int w, int h) {
+    if (w != sW || h != sH || !sPx) {
+        free(sPx);
+        sPx = (uint32_t*)malloc((size_t)w * h * 4);
+        if (!sPx) return 0;
+        sW = w;
+        sH = h;
+    }
+    return 1;
+}
+
 const uint32_t* menu_draw(int w, int h) {
     static unsigned lastBase;
     static uint32_t drawnHeld;
-    static int drawnX, drawnY, drawn;
+    static int drawnX, drawnY, drawn, special;
     const uint32_t* opt = options_draw(w, h);
+    int touching = !menu_is_open() && !input_controller_last(), mode = sMode;
+    /* The controls while the game can be played; a Skip in their place in
+     * a movie, and on the title a word that a touch starts. */
     int show = input_touch_shown();
+    int skip = touching && mode == HLE_TOUCH_MOVIE, hint = touching && mode == HLE_TOUCH_TITLE;
     unsigned base = 2166136261u;
     /* What's under the controls, and where: all of it redrawn only when
      * that changes. Held buttons and the stick (in eighths) redraw only
      * their own boxes, which the device then copies alone: the whole of a
      * phone's screen, drawn and uploaded on every move of the stick, made
      * the frame rate stutter. */
-    unsigned parts[5] = {(unsigned)show, opt ? options_draws() : ~0u, (unsigned)w, (unsigned)h,
+    unsigned parts[5] = {(unsigned)(show | skip << 1 | hint << 2), opt ? options_draws() : ~0u, (unsigned)w, (unsigned)h,
                          (unsigned)hle_font_metrics(&(int){0}, &(int){0}, &(int){0})};
     int i, sx = (int)(sStickX * 8), sy = (int)(sStickY * 8);
     uint32_t held = sTouchHeld;
     for (i = 0; i < 5; i++) base = (base ^ parts[i]) * 16777619u;
-    if (!show) {
-        if (base != lastBase || drawn) {
-            sGeneration++;
+    if (skip || hint) {
+        /* Drawn whole, once each time it changes. */
+        if (base != lastBase || !special) {
+            if (!sized(w, h)) return opt;
+            if (opt) memcpy(sPx, opt, (size_t)w * h * 4);
+            else memset(sPx, 0, (size_t)w * h * 4);
+            if (skip) draw_control(&kSkip, 0);
+            else draw_title_hint();
             sPartOnly = 0;
+            sGeneration++;
         }
+        lastBase = base;
+        drawn = 0; /* (the controls, next, drawn whole) */
+        special = 1;
+        return sPx;
+    }
+    special = 0;
+    if (!show) {
+        static unsigned lastDraws, lastRest;
+        /* All but the Options image's drawing. */
+        unsigned rest = (unsigned)w * 31u + (unsigned)h * 7u + parts[0] * 3u + parts[4];
+        if (base != lastBase || drawn) {
+            /* The Options rows scrolled, nothing else: only their part
+             * copied. */
+            sPartOnly = !drawn && opt && rest == lastRest && options_draws() == lastDraws + 1 &&
+                        options_changed_part(sPart);
+            sGeneration++;
+        }
+        lastDraws = opt ? options_draws() : ~0u;
+        lastRest = rest;
         lastBase = base;
         drawn = 0;
         return opt;
     }
     if (base != lastBase || !sPx || !drawn) {
-        if (w != sW || h != sH || !sPx) {
-            free(sPx);
-            sPx = (uint32_t*)malloc((size_t)w * h * 4);
-            if (!sPx) return opt;
-            sW = w;
-            sH = h;
-        }
+        if (!sized(w, h)) return opt;
         if (opt) memcpy(sPx, opt, (size_t)w * h * 4);
         else memset(sPx, 0, (size_t)w * h * 4);
         draw_stick_base();

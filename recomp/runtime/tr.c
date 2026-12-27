@@ -8,6 +8,8 @@
  * conversions in the same order. */
 #include "tr.h"
 
+#include "game.h"
+
 #include <string.h>
 
 int g_tr_language;
@@ -104,6 +106,10 @@ static const Row kRows[] = {
                             "HOME: Primera persona"}},
     {"Shake", {"シェイク", "Secouer", "Schütteln", "Scuoti", "Agitar"}},
     {"Shake 2", {"シェイク2", "Secouer 2", "Schütteln 2", "Scuoti 2", "Agitar 2"}},
+    /* A movie's Skip, and the title's, for touch alone */
+    {"Skip", {"スキップ", "Passer", "Weiter", "Salta", "Saltar"}},
+    {"Back", {"もどる", "Retour", "Zurück", "Indietro", "Volver"}},
+    {"Touch the screen", {"がめんに　タッチ", "Touchez l'écran", "Bildschirm berühren", "Tocca lo schermo", "Toca la pantalla"}},
     {"Menus 2: Select", {"メニュー 2: 決定", "Menus 2 : Valider", "Menüs 2: Auswählen", "Menu 2: Seleziona",
                          "Menús 2: Elegir"}},
     {"Menus 1: Back", {"メニュー 1: もどる", "Menus 1 : Retour", "Menüs 1: Zurück", "Menu 1: Indietro",
@@ -529,11 +535,206 @@ static const Row kRows[] = {
      {"コントローラーの　しんどうを\nへんこうします。", "Activer la fonction vibration\nde la manette ?",
       "Schaltet die Rumble-Funktion des\nControllers ein oder aus.", "Regola la funzione rumble\ndel controller.",
       "¿Quieres activar la función de\nvibración del mando?"}},
+    /* Setting up: the window and dialog that ask for the disc image
+     * (import_win32.c, window_android.c) and what's wrong with one
+     * (disc_verify.c), in the system's language. The game is still in
+     * English then, so its Options book's words are left so. */
+    {"That disc image is another game (%.6s), not " GAME_FULL_NAME " (USA, " GAME_ID ").",
+     {"このディスクイメージは別のゲーム (%.6s) です。必要なのは " GAME_FULL_NAME " (北米版、" GAME_ID ") です。",
+      "Cette image disque est celle d'un autre jeu (%.6s), pas de " GAME_FULL_NAME " (USA, " GAME_ID ").",
+      "Dieses Disc-Abbild ist ein anderes Spiel (%.6s), nicht " GAME_FULL_NAME " (USA, " GAME_ID ").",
+      "Questa immagine disco è di un altro gioco (%.6s), non di " GAME_FULL_NAME " (USA, " GAME_ID ").",
+      "Esta imagen de disco es de otro juego (%.6s), no de " GAME_FULL_NAME " (EE. UU., " GAME_ID ")."}},
+    {"That's %s of " GAME_NAME " (%.6s). The game runs from the USA release, " GAME_ID ": choose that one first.",
+     {"これは%sの " GAME_NAME " (%.6s) です。ゲームの起動には北米版 (" GAME_ID ") が必要です。先に北米版を選んでください。",
+      "C'est %s de " GAME_NAME " (%.6s). Le jeu fonctionne avec la version américaine, " GAME_ID
+      " : choisissez d'abord celle-ci.",
+      "Das ist %s von " GAME_NAME " (%.6s). Das Spiel läuft mit der US-Version, " GAME_ID ": Wähle zuerst diese aus.",
+      "Questa è %s di " GAME_NAME " (%.6s). Il gioco funziona con la versione americana, " GAME_ID
+      ": scegli prima quella.",
+      "Esta es %s de " GAME_NAME " (%.6s). El juego funciona con la versión estadounidense, " GAME_ID
+      ": elige primero esa."}},
+    {" This disc can then add its languages, with Language pack in Options.",
+     {"そのあと、Options の「Language pack」で、このディスクの言語を追加できます。",
+      " Ce disque pourra ensuite ajouter ses langues, avec « Language pack » dans Options.",
+      " Danach kann diese Disc ihre Sprachen hinzufügen, mit „Language pack“ in Options.",
+      " Questo disco potrà poi aggiungere le sue lingue, con \"Language pack\" in Options.",
+      " Después, este disco podrá añadir sus idiomas, con «Language pack» en Options."}},
+    {"the European release", {"ヨーロッパ版", "la version européenne", "die europäische Version", "la versione europea",
+                              "la versión europea"}},
+    {"the Japanese release", {"日本版", "la version japonaise", "die japanische Version", "la versione giapponese",
+                              "la versión japonesa"}},
+    {"the Korean release", {"韓国版", "la version coréenne", "die koreanische Version", "la versione coreana",
+                            "la versión coreana"}},
+    {"the Taiwanese release", {"台湾版", "la version taïwanaise", "die taiwanische Version", "la versione taiwanese",
+                               "la versión taiwanesa"}},
+    {"another region's release", {"別の地域版", "la version d'une autre région", "die Version einer anderen Region",
+                                  "la versione di un'altra regione", "la versión de otra región"}},
+    {"That's revision %d of " GAME_NAME " (USA). This needs the first release, revision 0.",
+     {"これは " GAME_NAME " (北米版) のリビジョン %d です。必要なのは最初の版、リビジョン 0 です。",
+      "C'est la révision %d de " GAME_NAME " (USA). Il faut la première version, la révision 0.",
+      "Das ist Revision %d von " GAME_NAME " (USA). Benötigt wird die erste Version, Revision 0.",
+      "Questa è la revisione %d di " GAME_NAME " (USA). Serve la prima versione, la revisione 0.",
+      "Esta es la revisión %d de " GAME_NAME " (EE. UU.). Hace falta la primera versión, la revisión 0."}},
+    {"That file couldn't be read as a disc image. Choose a disc image of " GAME_NAME " (USA): an ISO, RVZ, WBFS or the "
+     "like.",
+     {"このファイルはディスクイメージとして読み込めませんでした。" GAME_NAME " (北米版) のディスクイメージ (ISO、RVZ、WBFS など) を選んでください。",
+      "Ce fichier n'a pas pu être lu comme une image disque. Choisissez une image disque de " GAME_NAME
+      " (USA) : ISO, RVZ, WBFS ou autre.",
+      "Diese Datei konnte nicht als Disc-Abbild gelesen werden. Wähle ein Disc-Abbild von " GAME_NAME
+      " (USA): ISO, RVZ, WBFS oder Ähnliches.",
+      "Impossibile leggere il file come immagine disco. Scegli un'immagine disco di " GAME_NAME
+      " (USA): ISO, RVZ, WBFS o simili.",
+      "No se pudo leer el archivo como imagen de disco. Elige una imagen de disco de " GAME_NAME
+      " (EE. UU.): ISO, RVZ, WBFS o similar."}},
+    {"That disc image's game code isn't the original's: it has been patched or modded, and this can't run it. Use an "
+     "unmodified copy of your disc.",
+     {"このディスクイメージのゲームプログラムは、パッチや改造で元のものから変更されているため、起動できません。変更していないディスクのコピーを使ってください。",
+      "Le code du jeu de cette image disque n'est pas celui d'origine : il a été modifié et ne peut pas fonctionner ici. "
+      "Utilisez une copie non modifiée de votre disque.",
+      "Der Spielcode dieses Disc-Abbilds ist nicht das Original: Er wurde gepatcht oder verändert und läuft hier nicht. "
+      "Verwende eine unveränderte Kopie deiner Disc.",
+      "Il codice di gioco di questa immagine disco non è quello originale: è stato modificato e non può funzionare qui. "
+      "Usa una copia non modificata del tuo disco.",
+      "El código del juego de esta imagen de disco no es el original: se ha modificado y no puede funcionar aquí. Usa una "
+      "copia sin modificar de tu disco."}},
+    {"That disc image is an NKit ISO (.nkit.iso), which this can't read. Turn it back into a whole disc image first "
+     "(NKit's Recover to ISO), or use an .rvz, .iso or .wbfs file.",
+     {"このディスクイメージは NKit ISO (.nkit.iso) のため、読み込めません。先に NKit の「Recover to ISO」で完全なディスクイメージに戻すか、.rvz、.iso、.wbfs のファイルを使ってください。",
+      "Cette image disque est un ISO NKit (.nkit.iso), qui ne peut pas être lu ici. Reconvertissez-le d'abord en image "
+      "complète (Recover to ISO dans NKit), ou utilisez un fichier .rvz, .iso ou .wbfs.",
+      "Dieses Disc-Abbild ist eine NKit-ISO (.nkit.iso), die hier nicht gelesen werden kann. Wandle sie zuerst in ein "
+      "vollständiges Abbild um (Recover to ISO in NKit) oder verwende eine .rvz-, .iso- oder .wbfs-Datei.",
+      "Questa immagine disco è una ISO NKit (.nkit.iso), che qui non può essere letta. Riconvertila prima in un'immagine "
+      "completa (Recover to ISO di NKit), oppure usa un file .rvz, .iso o .wbfs.",
+      "Esta imagen de disco es una ISO de NKit (.nkit.iso), que aquí no se puede leer. Conviértela antes en una imagen "
+      "completa (Recover to ISO de NKit) o usa un archivo .rvz, .iso o .wbfs."}},
+    {"That disc image is incomplete: it has %llu of its %llu MB, so it was only partly copied or downloaded. Copy the "
+     "whole file again.",
+     {"このディスクイメージは不完全です。%llu MB しかありません (全体は %llu MB)。コピーかダウンロードが途中で終わっています。もう一度ファイル全体をコピーしてください。",
+      "Cette image disque est incomplète : elle fait %llu Mo sur %llu Mo. La copie ou le téléchargement s'est arrêté en "
+      "cours de route. Copiez de nouveau le fichier entier.",
+      "Dieses Disc-Abbild ist unvollständig: Es hat %llu von %llu MB, wurde also nur teilweise kopiert oder "
+      "heruntergeladen. Kopiere die ganze Datei noch einmal.",
+      "Questa immagine disco è incompleta: ha %llu MB su %llu, quindi è stata copiata o scaricata solo in parte. Copia di "
+      "nuovo l'intero file.",
+      "Esta imagen de disco está incompleta: tiene %llu de %llu MB, así que solo se copió o descargó en parte. Copia otra "
+      "vez el archivo entero."}},
+    {GAME_NAME " isn't set up yet. Choose your copy of the game, a disc image of " GAME_FULL_NAME
+     " (USA): an ISO, RVZ, WBFS or the like.",
+     {GAME_NAME " はまだ準備ができていません。お持ちのゲームのコピー、" GAME_FULL_NAME " (北米版) のディスクイメージ (ISO、RVZ、WBFS など) を選んでください。",
+      GAME_NAME " n'est pas encore installé. Choisissez votre copie du jeu, une image disque de " GAME_FULL_NAME
+      " (USA) : ISO, RVZ, WBFS ou autre.",
+      GAME_NAME " ist noch nicht eingerichtet. Wähle deine Kopie des Spiels, ein Disc-Abbild von " GAME_FULL_NAME
+      " (USA): ISO, RVZ, WBFS oder Ähnliches.",
+      GAME_NAME " non è ancora configurato. Scegli la tua copia del gioco, un'immagine disco di " GAME_FULL_NAME
+      " (USA): ISO, RVZ, WBFS o simili.",
+      GAME_NAME " aún no está configurado. Elige tu copia del juego, una imagen de disco de " GAME_FULL_NAME
+      " (EE. UU.): ISO, RVZ, WBFS o similar."}},
+    {"Choose your copy of the game, a disc image of " GAME_FULL_NAME " (USA): an ISO, RVZ, WBFS or the like.",
+     {"お持ちのゲームのコピー、" GAME_FULL_NAME " (北米版) のディスクイメージ (ISO、RVZ、WBFS など) を選んでください。",
+      "Choisissez votre copie du jeu, une image disque de " GAME_FULL_NAME " (USA) : ISO, RVZ, WBFS ou autre.",
+      "Wähle deine Kopie des Spiels, ein Disc-Abbild von " GAME_FULL_NAME " (USA): ISO, RVZ, WBFS oder Ähnliches.",
+      "Scegli la tua copia del gioco, un'immagine disco di " GAME_FULL_NAME " (USA): ISO, RVZ, WBFS o simili.",
+      "Elige tu copia del juego, una imagen de disco de " GAME_FULL_NAME " (EE. UU.): ISO, RVZ, WBFS o similar."}},
+    {"Choose your copy of " GAME_NAME, {GAME_NAME " のコピーを選んでください", "Choisissez votre copie de " GAME_NAME,
+                                        "Wähle deine Kopie von " GAME_NAME, "Scegli la tua copia di " GAME_NAME,
+                                        "Elige tu copia de " GAME_NAME}},
+    {"Choose game file...", {"ゲームファイルを選ぶ...", "Choisir le fichier...", "Spieldatei wählen...", "Scegli il file...",
+                             "Elegir archivo..."}},
+    {"Choose disc image", {"ディスクイメージを選ぶ", "Choisir l'image disque", "Disc-Abbild wählen", "Scegli immagine disco",
+                           "Elegir imagen de disco"}},
+    {"Quit", {"終了", "Quitter", "Beenden", "Esci", "Salir"}},
+    {"Checking your disc image...",
+     {"ディスクイメージを確認しています...", "Vérification de l'image disque...", "Disc-Abbild wird geprüft...",
+      "Controllo dell'immagine disco...", "Comprobando la imagen de disco..."}},
+    {"This takes up to a minute.", {"1分ほどかかることがあります。", "Cela prend jusqu'à une minute.", "Das dauert bis zu einer Minute.",
+                                    "Ci vuole al massimo un minuto.", "Tarda como mucho un minuto."}},
+    {"Setting the game up from your disc image...",
+     {"ディスクイメージからゲームを準備しています...", "Installation du jeu depuis l'image disque...",
+      "Das Spiel wird aus dem Disc-Abbild eingerichtet...", "Configurazione del gioco dall'immagine disco...",
+      "Configurando el juego desde la imagen de disco..."}},
+    {"This takes a minute or two.", {"1、2分かかります。", "Cela prend une minute ou deux.", "Das dauert ein bis zwei Minuten.",
+                                     "Ci vogliono uno o due minuti.", "Tarda uno o dos minutos."}},
+    {"This disc image isn't an exact copy of the original disc.\n\nWBFS and scrubbed copies leave out the disc's padding, "
+     "and those play normally. A modded or damaged copy may not.\n\nUse it anyway?",
+     {"このディスクイメージは、元のディスクの完全なコピーではありません。\n\nWBFS など、ディスクの空き領域を省いたコピーは普通に遊べます。改造されたコピーや壊れたコピーは、正しく動かないことがあります。\n\nこのまま使いますか？",
+      "Cette image disque n'est pas une copie exacte du disque d'origine.\n\nLes copies WBFS ou allégées omettent le "
+      "remplissage du disque et fonctionnent normalement. Une copie modifiée ou endommagée peut ne pas fonctionner.\n\n"
+      "L'utiliser quand même ?",
+      "Dieses Disc-Abbild ist keine exakte Kopie der Original-Disc.\n\nWBFS- und verkleinerte Kopien lassen die Fülldaten "
+      "der Disc weg und laufen normal. Eine veränderte oder beschädigte Kopie läuft vielleicht nicht.\n\nTrotzdem "
+      "verwenden?",
+      "Questa immagine disco non è una copia esatta del disco originale.\n\nLe copie WBFS o ridotte omettono i dati di "
+      "riempimento del disco e funzionano normalmente. Una copia modificata o danneggiata potrebbe non funzionare.\n\n"
+      "Usarla comunque?",
+      "Esta imagen de disco no es una copia exacta del disco original.\n\nLas copias WBFS o reducidas omiten el relleno del "
+      "disco y funcionan con normalidad. Una copia modificada o dañada puede que no.\n\n¿Usarla de todos modos?"}},
+    {"Couldn't start tools\\dtk.exe, which reads disc images: it should be in the tools folder beside the program.",
+     {"ディスクイメージを読み込む tools\\dtk.exe を起動できませんでした。プログラムと同じ場所の tools フォルダーに必要です。",
+      "Impossible de lancer tools\\dtk.exe, qui lit les images disque : il doit se trouver dans le dossier tools à côté du "
+      "programme.",
+      "tools\\dtk.exe, das Disc-Abbilder liest, konnte nicht gestartet werden: Es sollte im Ordner tools neben dem Programm "
+      "liegen.",
+      "Impossibile avviare tools\\dtk.exe, che legge le immagini disco: dovrebbe trovarsi nella cartella tools accanto al "
+      "programma.",
+      "No se pudo iniciar tools\\dtk.exe, que lee las imágenes de disco: debería estar en la carpeta tools junto al "
+      "programa."}},
+    {"The disc image's game code couldn't be read. Is the file complete?",
+     {"ディスクイメージのゲームプログラムを読み込めませんでした。ファイルは完全ですか？",
+      "Le code du jeu de l'image disque n'a pas pu être lu. Le fichier est-il complet ?",
+      "Der Spielcode des Disc-Abbilds konnte nicht gelesen werden. Ist die Datei vollständig?",
+      "Impossibile leggere il codice di gioco dell'immagine disco. Il file è completo?",
+      "No se pudo leer el código del juego de la imagen de disco. ¿Está completo el archivo?"}},
+    {"The disc image was read, but main.dol couldn't be copied. Is the folder read-only?",
+     {"ディスクイメージは読み込めましたが、main.dol をコピーできませんでした。フォルダーが読み取り専用になっていませんか？",
+      "L'image disque a été lue, mais main.dol n'a pas pu être copié. Le dossier est-il en lecture seule ?",
+      "Das Disc-Abbild wurde gelesen, aber main.dol konnte nicht kopiert werden. Ist der Ordner schreibgeschützt?",
+      "L'immagine disco è stata letta, ma non è stato possibile copiare main.dol. La cartella è in sola lettura?",
+      "La imagen de disco se leyó, pero no se pudo copiar main.dol. ¿Es la carpeta de solo lectura?"}},
+    {"That file isn't a disc image this can read%s%s.",
+     {"このファイルは、読み込めるディスクイメージではありません%s%s。", "Ce fichier n'est pas une image disque lisible ici%s%s.",
+      "Diese Datei ist kein Disc-Abbild, das hier gelesen werden kann%s%s.",
+      "Questo file non è un'immagine disco leggibile qui%s%s.",
+      "Este archivo no es una imagen de disco que se pueda leer aquí%s%s."}},
+    {"The disc image's game data couldn't be read%s%s.",
+     {"ディスクイメージのゲームデータを読み込めませんでした%s%s。", "Les données du jeu de l'image disque n'ont pas pu être lues%s%s.",
+      "Die Spieldaten des Disc-Abbilds konnten nicht gelesen werden%s%s.",
+      "Impossibile leggere i dati di gioco dell'immagine disco%s%s.",
+      "No se pudieron leer los datos del juego de la imagen de disco%s%s."}},
+    {"Choose your disc image of " GAME_FULL_NAME " (USA).",
+     {GAME_FULL_NAME " (北米版) のディスクイメージを選んでください。", "Choisissez votre image disque de " GAME_FULL_NAME " (USA).",
+      "Wähle dein Disc-Abbild von " GAME_FULL_NAME " (USA).", "Scegli la tua immagine disco di " GAME_FULL_NAME " (USA).",
+      "Elige tu imagen de disco de " GAME_FULL_NAME " (EE. UU.)."}},
+    {GAME_NAME " plays from your own copy of the game: a disc image of " GAME_FULL_NAME " (USA), such as an .rvz, .iso or "
+     ".wbfs file. Choose it on this device.",
+     {GAME_NAME " は、お持ちのゲームのコピーで遊びます。" GAME_FULL_NAME " (北米版) のディスクイメージ (.rvz、.iso、.wbfs など) を、この端末から選んでください。",
+      GAME_NAME " utilise votre propre copie du jeu : une image disque de " GAME_FULL_NAME " (USA), par exemple un fichier "
+      ".rvz, .iso ou .wbfs. Choisissez-la sur cet appareil.",
+      GAME_NAME " läuft mit deiner eigenen Kopie des Spiels: einem Disc-Abbild von " GAME_FULL_NAME " (USA), zum Beispiel "
+      "einer .rvz-, .iso- oder .wbfs-Datei. Wähle es auf diesem Gerät aus.",
+      GAME_NAME " usa la tua copia del gioco: un'immagine disco di " GAME_FULL_NAME " (USA), per esempio un file .rvz, .iso "
+      "o .wbfs. Sceglila su questo dispositivo.",
+      GAME_NAME " usa tu propia copia del juego: una imagen de disco de " GAME_FULL_NAME " (EE. UU.), por ejemplo un "
+      "archivo .rvz, .iso o .wbfs. Elígela en este dispositivo."}},
 };
 #define ROWS ((int)(sizeof(kRows) / sizeof(kRows[0])))
 
-const char* tr(const char* english) {
-    int lang = g_tr_language - 1, i;
+const char* tr(const char* english) { return tr_in(g_tr_language, english); }
+
+int g_system_language = -1;
+
+int tr_language_of(const char* code) {
+    static const char* const kCodes[] = {"en", "ja", "fr", "de", "it", "es"};
+    int i;
+    for (i = 1; code && i < 6; i++) {
+        if (!strncmp(code, kCodes[i], 2)) return i;
+    }
+    return 0;
+}
+
+const char* tr_in(int language, const char* english) {
+    int lang = language - 1, i;
     if (!english || lang < 0 || lang >= 5) return english;
     for (i = 0; i < ROWS; i++) {
         if (!strcmp(kRows[i].en, english)) return kRows[i].t[lang] ? kRows[i].t[lang] : english;

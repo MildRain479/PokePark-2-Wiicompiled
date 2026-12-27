@@ -108,6 +108,13 @@ int win_hidden(void);
 double win_pixel_aspect(void);
 /* The client area; 0 x 0 while minimized. */
 void win_size(int* w, int* h);
+#ifdef _WIN32
+/* Tells the player why drawing can't go on, and closes the game
+ * (gx_frames.c); from any thread. try_other: the next start draws with the
+ * other renderer. */
+__declspec(noreturn) void gpu_fatal(const char* msg, int try_other);
+#endif
+
 /* Borderless, covering the monitor the window is on, or back to where the
  * window was. */
 void win_set_fullscreen(int on);

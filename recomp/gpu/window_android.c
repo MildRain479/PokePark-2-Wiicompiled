@@ -34,10 +34,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../boot/disc_verify.h"
 #include "game.h"
 #include "gx_device.h"
 #include "host_settings.h"
 #include "ppc.h"
+#include "tr.h"
 
 int boot_main(int argc, char** argv); /* boot.c */
 void vk_window_lost(void);           /* vk_backend.c */
@@ -236,6 +238,20 @@ static void keep_to_fast_cores(void) {
         fprintf(stderr, "PokePark: game thread on the %d fastest cores (%ld MHz)\n", count, top / 1000);
 }
 
+/* For a thread the game's started: threads are kept to the cores of the
+ * one that starts them, and the game's thread needs its core to itself. */
+void android_leave_fast_cores(void) {
+    cpu_set_t set;
+    int n = (int)sysconf(_SC_NPROCESSORS_CONF), i, count = 0;
+    CPU_ZERO(&set);
+    for (i = 0; i < n && i < CPU_SETSIZE; i++) {
+        if (sHaveFastCores && CPU_ISSET(i, &sFastCores)) continue;
+        CPU_SET(i, &set);
+        count++;
+    }
+    if (count) sched_setaffinity(0, sizeof(set), &set);
+}
+
 static void start_hints(void) {
     void* lib = dlopen("libandroid.so", RTLD_NOW);
     void* (*getManager)(void);
@@ -256,6 +272,21 @@ static void start_hints(void) {
  * since the last one, less the time spent waiting for events. */
 void android_frame_done(void) {
     extern uint64_t g_wait_ticks; /* hle_irq.c */
+#ifdef RECOMP_PROFILE
+    /* build.py --android --pgo-train: the profile so far written out every
+     * ten seconds, as the app is only ever stopped from outside. */
+    {
+        extern int __llvm_profile_write_file(void);
+        extern void __llvm_profile_set_filename(const char*);
+        static char path[300];
+        static unsigned n;
+        if (!n) {
+            snprintf(path, sizeof(path), "%s/pokepark.profraw", g_android_app->activity->internalDataPath);
+            __llvm_profile_set_filename(path);
+        }
+        if (++n % 600 == 0) __llvm_profile_write_file();
+    }
+#endif
     static int started;
     static uint64_t last, lastWait;
     static unsigned frames;
@@ -512,9 +543,6 @@ static void read_env(const char* dir) {
  * activity's Java side (PokeParkActivity.java) asks for and opens. */
 int disc_image_open(int fd, char* err, size_t n);
 
-static const char kAsk[] =
-    GAME_NAME " plays from your own copy of the game: a disc image of " GAME_FULL_NAME " (USA), "
-    "such as an .rvz, .iso or .wbfs file. Choose it on this device.";
 static int sAsking; /* waiting for a disc image to be chosen */
 
 /* Calls one of the activity's Java methods, on this thread (attached to
@@ -543,9 +571,26 @@ static int java(struct android_app* app, const char* name, const char* arg) {
     return r;
 }
 
+/* Shows the dialog that asks for the disc image: its message, then its two
+ * buttons, in the system's language, apart by \1. */
+static void choose_game(struct android_app* app, const char* msg) {
+    char all[DISC_MSG + 512];
+    snprintf(all, sizeof(all), "%s\1%s\1%s", msg, tr_in(g_system_language, "Choose disc image"),
+             tr_in(g_system_language, "Quit"));
+    java(app, "chooseGame", all);
+}
+
+/* The system's language, or RECOMP_SYSTEM_LANGUAGE=<code>. */
+static void find_language(struct android_app* app) {
+    char code[3] = "";
+    const char* e = getenv("RECOMP_SYSTEM_LANGUAGE");
+    AConfiguration_getLanguage(app->config, code);
+    g_system_language = tr_language_of(e && *e ? e : code);
+}
+
 /* Plays from the disc image in fd, or asks again, saying what's wrong. */
 static void use_image(struct android_app* app, int fd) {
-    char err[512], msg[768];
+    char err[DISC_MSG], msg[DISC_MSG + 256];
     if (disc_image_open(fd, err, sizeof(err)) == 0) {
         sAsking = 0;
         sHaveGame = 1;
@@ -554,9 +599,10 @@ static void use_image(struct android_app* app, int fd) {
     }
     fprintf(stderr, "PokePark: %s\n", err);
     java(app, "forgetGame", NULL);
-    snprintf(msg, sizeof(msg), "%s\n\nChoose your disc image of " GAME_FULL_NAME " (USA).", err);
+    snprintf(msg, sizeof(msg), "%s\n\n%s", err,
+             tr_in(g_system_language, "Choose your disc image of " GAME_FULL_NAME " (USA)."));
     sAsking = 1;
-    java(app, "chooseGame", msg);
+    choose_game(app, msg);
 }
 
 void android_main(struct android_app* app) {
@@ -582,6 +628,7 @@ void android_main(struct android_app* app) {
         setenv("RECOMP_SHARED", shared, 1); /* for files written for test runs (boot.c's profile) */
         read_env(shared);
     }
+    find_language(app);
     if (shared && find_game(shared)) {
         sHaveGame = 1;
         fprintf(stderr, "PokePark: %s\n", sDol);
@@ -594,7 +641,8 @@ void android_main(struct android_app* app) {
             use_image(app, fd);
         } else {
             sAsking = 1;
-            java(app, "chooseGame", kAsk);
+            choose_game(app, tr_in(g_system_language, GAME_NAME " plays from your own copy of the game: a disc image of "
+                                   GAME_FULL_NAME " (USA), such as an .rvz, .iso or .wbfs file. Choose it on this device."));
         }
     }
     AChoreographer_registerRefreshRateCallback(AChoreographer_getInstance(), on_refresh_rate, NULL);

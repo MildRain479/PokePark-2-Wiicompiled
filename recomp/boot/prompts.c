@@ -84,6 +84,12 @@ static const char* pad_icon(uint32_t b, int kind) {
         {XPAD_LT, {"pad_lt", "ps_l2", "ns_zl"}},        {XPAD_RT, {"pad_rt", "ps_r2", "ns_zr"}},
         {XPAD_START, {"pad_start", "ps_options", "ns_plus"}}, {XPAD_BACK, {"pad_back", "ps_create", "ns_minus"}},
         {XPAD_LTHUMB, {"pad_lstick", "pad_lstick", "pad_lstick"}}, {XPAD_RTHUMB, {"pad_rstick", "pad_rstick", "pad_rstick"}},
+        /* The d-pad's directions, alike on all three: shown where one
+         * direction alone is asked for (Dance Inferno's moves). */
+        {XPAD_UP, {"pad_dpad_up", "pad_dpad_up", "pad_dpad_up"}},
+        {XPAD_DOWN, {"pad_dpad_down", "pad_dpad_down", "pad_dpad_down"}},
+        {XPAD_LEFT, {"pad_dpad_left", "pad_dpad_left", "pad_dpad_left"}},
+        {XPAD_RIGHT, {"pad_dpad_right", "pad_dpad_right", "pad_dpad_right"}},
     };
     int i;
     /* The button the binding is on, with the Nintendo layout's swap. */
@@ -291,6 +297,10 @@ static uint32_t prompt_generation(void) {
     return settings_generation() * 8 + (uint32_t)pad_kind() * 2 + (uint32_t)input_controller_last();
 }
 
+#ifdef __ANDROID__
+static int touch_last(void) { return !input_controller_last(); }
+#endif
+
 static void button_name(uint32_t button, char* out, int n) {
     int a;
     for (a = 0; a < ACT_COUNT && kBit[a] != button; a++) {}
@@ -304,5 +314,8 @@ static void button_name(uint32_t button, char* out, int n) {
 void prompts_init(void) {
     g_host_prompt_icon = prompt_icon;
     g_host_prompt_generation = prompt_generation;
+#ifdef __ANDROID__
+    g_host_touch_last = touch_last;
+#endif
     g_host_button_name = button_name;
 }

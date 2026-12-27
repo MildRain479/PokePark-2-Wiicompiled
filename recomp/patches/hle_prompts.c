@@ -19,6 +19,7 @@
 
 int (*g_host_prompt_icon)(uint32_t button, int layer, uint8_t* coverage, int w, int h);
 uint32_t (*g_host_prompt_generation)(void);
+int (*g_host_touch_last)(void);
 
 #define FIRST_ICON 0xE041 /* the d-pad; then A, B, HOME, +, -, 1, 2 */
 #define ICONS 8
@@ -454,14 +455,23 @@ void F_ResTex_Init(ppc_t* c) {
  * icon is enclosed, its lines dark grey and a dark rim around it, as the
  * game's own; the outline under it wiped, as the rim takes its place.
  * Being 32x32 like many others, they are known by their pixels. */
-enum { TPL_BUBBLE, TPL_TITLE, TPL_KEY, TPL_KEY_OUTLINE };
+
+/* And the A in a disc that the game shows whatever A is bound to: in a
+ * battle, to call a friend in (MenuField.dac, HpGaugeParts10.tpl: a white
+ * disc in a soft dark ring), and in the attractions, to throw a bomb away
+ * and the like (MenuAttraction.dac, AtAButton00.tpl: a see-through grey
+ * disc, shaded, in a dark ring). The A wiped to the disc's colour, the
+ * rest of the disc as it is, and the icon for what is bound to A drawn in
+ * the A's grey: a controller's button across the disc, a key smaller, to
+ * fit inside it. Known by their pixels. */
+enum { TPL_BUBBLE, TPL_TITLE, TPL_KEY, TPL_KEY_OUTLINE, TPL_DISC };
 
 typedef struct {
     int w, h, colours;   /* the texture: CI8, this many RGB5A3 colours */
     int cx, cy, r;       /* the disc inside the ring: centre and radius */
     int ring;            /* the ring's outer radius */
     int kx, kw, kh;      /* the box a key is drawn in: its centre's x (cy its y), size */
-    uint32_t button, ink, fill; /* 0xRRGGBB */
+    uint32_t button, ink, fill; /* 0xRRGGBB (TPL_DISC's fill 0xAARRGGBB) */
     int style;           /* TPL_* */
     uint32_t pixels;     /* for the KeyButton pictures, their pixels' FNV-1a hash (as on the disc) */
 } TplKind;
@@ -478,6 +488,9 @@ static const TplKind kTplKinds[] = {
     {32, 32, 16, 16, 16, 0, 0, 0, 0, 0, HOST_PAD_1 | HOST_PAD_2 | HOST_PAD_PLUS | HOST_PAD_MINUS, 0, 0, TPL_KEY_OUTLINE,
      0xA9144A41u}, /* KeyButtonWaku.tpl */
     {32, 32, 16, 16, 16, 0, 0, 0, 0, 0, HOST_PAD_B, 0, 0, TPL_KEY_OUTLINE, 0x42519545u}, /* KeyButtonBWaku.tpl */
+    /* The A in a disc: in battles, and in the attractions. */
+    {54, 54, 32, 27, 27, 21, 24, 0, 0, 0, HOST_PAD_A, 0x313131, 0xFFFFFFFFu, TPL_DISC, 0x031476E2u}, /* HpGaugeParts10.tpl */
+    {57, 56, 80, 29, 28, 23, 28, 0, 0, 0, HOST_PAD_A, 0x626262, 0xB6E4E4E4u, TPL_DISC, 0xB1C0EC22u}, /* AtAButton00.tpl */
 };
 #define TPL_KINDS ((int)(sizeof(kTplKinds) / sizeof(kTplKinds[0])))
 #define MAX_TPLS 16
@@ -683,6 +696,43 @@ static void draw_key_outline_tpl(TplPicture* t) {
             ST8(ci8_byte(t->image, t->kind->w, x, y), (uint8_t)tpl_nearest_alpha(t, 0, 0, 0, 0));
 }
 
+/* The A in a disc (TPL_DISC) as the icon for what is bound to A; the
+ * game's A back if it has none. */
+static void draw_disc_tpl(TplPicture* t) {
+    enum { MAX_S = 48 };
+    static uint8_t cov[MAX_S * MAX_S];
+    const TplKind* k = t->kind;
+    /* A key (the keyboard used last) inside the disc, a controller's
+     * button across it, as the game's A is. */
+    int s = !(sGeneration & 1) ? k->r * 3 / 2 : 2 * k->r, x0 = k->cx - s / 2, y0 = k->cy - s / 2, x, y;
+    int ir = (int)(k->ink >> 16 & 255), ig = (int)(k->ink >> 8 & 255), ib = (int)(k->ink & 255);
+    int fa = (int)(k->fill >> 24 & 255), fr = (int)(k->fill >> 16 & 255), fg = (int)(k->fill >> 8 & 255),
+        fb = (int)(k->fill & 255);
+    if (s > MAX_S || !g_host_prompt_icon || !g_host_prompt_icon(k->button, sGlyphLayer, cov, s, s)) {
+        restore_tpl(t);
+        return;
+    }
+    for (y = k->cy - k->r - 1; y <= k->cy + k->r; y++) {
+        for (x = k->cx - k->r - 1; x <= k->cx + k->r; x++) {
+            int dx = 2 * x + 1 - 2 * k->cx, dy = 2 * y + 1 - 2 * k->cy, ix = x - x0, iy = y - y0, a;
+            uint8_t px = t->original[y * k->w + x];
+            const uint8_t* o = t->rgba[px];
+            int r, g, b, al;
+            if (x < 0 || y < 0 || x >= k->w || y >= k->h || dx * dx + dy * dy > 4 * k->r * k->r) continue;
+            a = ix >= 0 && iy >= 0 && ix < s && iy < s ? cov[iy * s + ix] : 0;
+            /* The A's pixels (and its soft edge), darker than the disc
+             * ever is, are the disc's; the rest kept, with its shading. */
+            if (o[0] < 0xC8) r = fr, g = fg, b = fb, al = fa;
+            else r = o[0], g = o[1], b = o[2], al = o[3];
+            r = (r * (255 - a) + ir * a) / 255;
+            g = (g * (255 - a) + ig * a) / 255;
+            b = (b * (255 - a) + ib * a) / 255;
+            al = (al * (255 - a) + 255 * a) / 255;
+            ST8(ci8_byte(t->image, k->w, x, y), (uint8_t)tpl_nearest_alpha(t, r, g, b, al));
+        }
+    }
+}
+
 static void draw_tpl(TplPicture* t) {
     enum { MAX_S = 48 };
     static uint8_t cov[MAX_S * MAX_S];
@@ -705,11 +755,20 @@ static void draw_tpl(TplPicture* t) {
         draw_key_outline_tpl(t);
         return;
     }
+    if (k->style == TPL_DISC) {
+        draw_disc_tpl(t);
+        return;
+    }
     if (bw > MAX_S || bh > MAX_S) return;
     /* The title's as the menus have them bound (LAYER_MENUS), the rest as the text is. */
     if (g_host_prompt_icon) drew = g_host_prompt_icon(k->button, k->style == TPL_TITLE ? 1 : sGlyphLayer, cov, bw, bh);
     if (k->style == TPL_TITLE) {
-        if (drew) {
+        /* Taken off while the screen's touched: its "Touch the screen"
+         * there instead (input_android.c). */
+        if (g_host_touch_last && g_host_touch_last()) {
+            for (y = 0; y < k->h; y++)
+                for (x = 0; x < k->w; x++) ST8(ci8_byte(t->image, k->w, x, y), (uint8_t)tpl_nearest_alpha(t, 0, 0, 0, 0));
+        } else if (drew) {
             draw_title_tpl(t, key, cov, bw, bh);
         } else { /* the game's 2 back */
             for (y = 0; y < k->h; y++)

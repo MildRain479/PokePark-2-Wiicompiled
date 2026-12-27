@@ -39,17 +39,18 @@
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
-/* The performance counter, from the monotonic clock in nanoseconds. */
+
+#include "ppc.h"
+/* The performance counter: the time base (ppc_timebase), which is cheap to
+ * read, as each call into the device is timed with it. */
 typedef long long LONGLONG;
 typedef struct {
     LONGLONG QuadPart;
 } LARGE_INTEGER;
 static void QueryPerformanceCounter(LARGE_INTEGER* t) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    t->QuadPart = (LONGLONG)ts.tv_sec * 1000000000 + ts.tv_nsec;
+    t->QuadPart = (LONGLONG)ppc_timebase();
 }
-static void QueryPerformanceFrequency(LARGE_INTEGER* f) { f->QuadPart = 1000000000; }
+static void QueryPerformanceFrequency(LARGE_INTEGER* f) { f->QuadPart = PPC_TB_HZ; }
 #endif
 
 #include "game.h"
@@ -1353,6 +1354,39 @@ void gxb_set_output_rate(int fps) { sOutputRate = fps < 30 ? 30 : fps > 360 ? 36
 /* ------------------------------------------------------------------------ */
 /* Entry points */
 
+#ifdef _WIN32
+extern const char* g_log_path; /* boot.c: the log, when it goes to a file */
+
+void gpu_fatal(const char* msg, int try_other) {
+    static volatile LONG told;
+    char text[1024];
+    const char* forced = getenv("RECOMP_GPU");
+    int now = display_renderer(), other = now == RENDERER_VULKAN ? RENDERER_OPENGL : RENDERER_VULKAN;
+    size_t n;
+    /* (Another thread is telling: it closes the game.) */
+    if (InterlockedExchange(&told, 1)) Sleep(INFINITE);
+    fprintf(stderr, "gpu: %s\n", msg);
+    n = (size_t)snprintf(text, sizeof(text), "%s", msg);
+    /* With the setting already on the other, this one draws only because
+     * that couldn't start. */
+    if (try_other && !(forced && *forced) && g_settings.renderer == now) {
+        g_settings.renderer = other;
+        settings_save();
+        fprintf(stderr, "gpu: %s from the next start\n", other == RENDERER_VULKAN ? "Vulkan" : "OpenGL");
+        n += (size_t)snprintf(text + n, sizeof(text) - n,
+                              "\n\nThe next start will draw with %s instead. Renderer, in Options, changes it back.",
+                              other == RENDERER_VULKAN ? "Vulkan" : "OpenGL");
+    }
+    if (g_log_path) {
+        snprintf(text + n, sizeof(text) - n, "\n\nWhat happened is in %s, to send with a report.", g_log_path);
+        if (!win_hidden()) MessageBoxA(NULL, text, "PokePark", MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+    }
+    fflush(stderr);
+    /* Not exit(): the driver may hang as it's let go of. */
+    ExitProcess(1);
+}
+#endif
+
 void gxb_init(void) {
     const char* v = getenv("RECOMP_GPU");
     win_create();
@@ -1372,8 +1406,8 @@ void gxb_init(void) {
         fprintf(stderr, "gpu: no %s, trying %s\n", sDev->name, other->name);
         sDev = other;
         if (!sDev->init()) {
-            fprintf(stderr, "gpu: no %s either\n", sDev->name);
-            exit(1);
+            gpu_fatal(GAME_NAME " couldn't start drawing: it needs a GPU and driver with Vulkan 1.3 or OpenGL 3.3."
+                      "\n\nUpdating the graphics driver may help.", 0);
         }
     }
 #endif

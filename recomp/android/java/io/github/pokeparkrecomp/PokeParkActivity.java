@@ -434,19 +434,21 @@ public class PokeParkActivity extends NativeActivity {
         });
     }
 
+    /** message: what to say and the two buttons, apart by \\1. */
     private void ask(String message) {
+        final String[] words = message.split("\1");
         asking = message;
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle(getApplicationInfo().loadLabel(getPackageManager()))
-            .setMessage(message)
+            .setMessage(words[0])
             .setCancelable(false)
-            .setPositiveButton("Choose disc image", (d, w) -> {
+            .setPositiveButton(words[1], (d, w) -> {
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 pick.addCategory(Intent.CATEGORY_OPENABLE);
                 pick.setType("*/*");
                 startActivityForResult(pick, PICK);
             })
-            .setNegativeButton("Quit", (d, w) -> finish())
+            .setNegativeButton(words[2], (d, w) -> finish())
             .show();
     }
 

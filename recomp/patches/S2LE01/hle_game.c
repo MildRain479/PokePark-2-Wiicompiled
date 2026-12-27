@@ -280,6 +280,19 @@ static uint64_t draw_period(void) {
     return sFrameRate >= 60 && sScenePeriod > one ? one : sScenePeriod;
 }
 
+/* Clock 0 starts with an OSAlarm: its next time at 8, on the system's clock
+ * (the time base and the offset at 0x800030D8). */
+#define CLOCK_PERIOD 0x38
+#define CLOCK_RUNNING 0x6C
+#define ALARM_FIRE 0x08
+static uint64_t ld64(uint32_t a) { return (uint64_t)LD32(a) << 32 | LD32(a + 4); }
+
+uint64_t hle_update_clock_due(void) {
+    uint64_t one = step_ticks(step_const());
+    if (!LD8(CLOCKS + CLOCK_RUNNING) || ld64(CLOCKS + CLOCK_PERIOD) != one) return 0;
+    return ld64(CLOCKS + ALARM_FIRE) - ld64(0x800030D8u);
+}
+
 static void want_period(uint64_t p) {
     ST32(CLOCKS + CLOCK_SIZE + CLOCK_WANT_PERIOD, (uint32_t)(p >> 32));
     ST32(CLOCKS + CLOCK_SIZE + CLOCK_WANT_PERIOD + 4, (uint32_t)p);
@@ -307,8 +320,8 @@ void hle_set_frame_rate(int fps) {
  *
  * Holding + for half a second skips a movie that doesn't loop, no sooner
  * than about a second in: its state set to finished, as Advance does
- * itself after the last frame. RECOMP_SKIP_MOVIES=1 does that by itself,
- * for tests. */
+ * itself after the last frame. The touch controls' Skip does that too
+ * (hle_movie_skip); RECOMP_SKIP_MOVIES=1 does it by itself, for tests. */
 #define MOVIE_FRAME 0x28    /* the frame shown; +0x24 is how many there are */
 #define MOVIE_STATE 0x35    /* 3 playing (what Advance is called in), 5 done */
 #define MOVIE_LOOPS 0x37    /* 1 for a movie that loops */
@@ -317,6 +330,10 @@ void hle_set_frame_rate(int fps) {
 #define SKIP_HOLD (PPC_TB_HZ / 2) /* + held this long skips a movie */
 static uint64_t sMovieTicks;
 static uint64_t sPlusSince; /* when + was pressed, 0 if it isn't held */
+static uint64_t sMovieAt;   /* when a movie last stepped, on the time base */
+static int sMovieLoops, sSkipWanted;
+
+void hle_movie_skip(void) { sSkipWanted = 1; }
 
 static int skip_movie(uint32_t movie) {
     static int skipAll = -1;
@@ -327,10 +344,14 @@ static int skip_movie(uint32_t movie) {
     }
     if (!(hle_wpad_held() & HOST_PAD_PLUS)) sPlusSince = 0;
     else if (!sPlusSince) sPlusSince = now;
-    if (LD8(movie + MOVIE_LOOPS) == 1 || LD32(movie + MOVIE_FRAME) < SKIP_AFTER_FRAMES) return 0;
-    if (!skipAll && !(sPlusSince && now - sPlusSince >= SKIP_HOLD)) return 0;
-    if (!skipAll) HLE_LOG("movie skipped (+ held)");
+    sMovieAt = now;
+    sMovieLoops = LD8(movie + MOVIE_LOOPS) == 1;
+    if (sMovieLoops) sSkipWanted = 0;
+    if (sMovieLoops || LD32(movie + MOVIE_FRAME) < SKIP_AFTER_FRAMES) return 0;
+    if (!skipAll && !sSkipWanted && !(sPlusSince && now - sPlusSince >= SKIP_HOLD)) return 0;
+    if (!skipAll) HLE_LOG("movie skipped (%s)", sSkipWanted ? "Skip touched" : "+ held");
     sPlusSince = 0;
+    sSkipWanted = 0;
     ST8(movie + MOVIE_STATE, MOVIE_FINISHED);
     return 1;
 }
@@ -343,4 +364,41 @@ void F_MovieManager_Advance(ppc_t* c) {
         sMovieTicks -= sScenePeriod;
     }
     F_MovieManager_Advance_orig(c);
+}
+
+/* ------------------------------------------------------------------------ */
+/* What's shown, for the touch controls (input_android.c): a movie that
+ * doesn't loop (one stepped in the last quarter second); the title, the
+ * start menu's scene with its looping movie behind it, before the save
+ * files; a Yes/No in the park (hle_minimap.c); a message, while its
+ * writer steps (hle_modifiers.c), and the
+ * notices at the start (the wrist strap, holding the remote); a cutscene,
+ * in the park with one of the cutscenes' cameras on screen (hle_camera.c);
+ * else the game. Read once a pad read, on the game's thread.
+ * RECOMP_TOUCH_LOG=1 logs it as it changes. */
+int hle_message_up(void); /* hle_modifiers.c */
+int hle_yes_no_up(void);  /* hle_minimap.c */
+
+int hle_touch_mode(void) {
+    static int mode = HLE_TOUCH_PLAY, candidate, held, log = -1;
+    int movie = sMovieAt && ppc_timebase() - sMovieAt < PPC_TB_HZ / 4, now;
+    if (movie && !sMovieLoops) now = HLE_TOUCH_MOVIE;
+    else if (sScene == SCENE_START_MENU && movie && !hle_file_select_shown()) now = HLE_TOUCH_TITLE;
+    else if (hle_yes_no_up()) now = HLE_TOUCH_YES_NO;
+    else if (hle_message_up() || sScene == SCENE_STRAP || sScene == SCENE_HOLD) now = HLE_TOUCH_MESSAGE;
+    else if (sScene == SCENE_PARK && hle_camera_other()) now = HLE_TOUCH_CUTSCENE;
+    else now = HLE_TOUCH_PLAY;
+    /* Taken once it has held a tenth of a second: the controls shouldn't
+     * flash between a movie's frames or a message's pages. */
+    if (now != candidate) candidate = now, held = 0;
+    if (++held >= 6 && mode != now) {
+        mode = now;
+        if (log < 0) {
+            const char* e = getenv("RECOMP_TOUCH_LOG");
+            log = e && *e && *e != '0';
+        }
+        if (log) fprintf(stderr, "touch state: mode %d (scene %d, movie %d loops %d, message %d, camera other %d)\n",
+                         mode, sScene, movie, sMovieLoops, hle_message_up(), hle_camera_other());
+    }
+    return mode;
 }
